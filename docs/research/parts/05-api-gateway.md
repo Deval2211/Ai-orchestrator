@@ -195,6 +195,24 @@ Each deployment entry is a distinct credential set (`api_key`, `api_base`, `api_
 
 # OmniRoute
 
+> **CORRECTION 2026-12-09 (supersedes the fork-only assessment below).**
+> `ChrisCompton/omniroute` is a **fork** (`"fork": true` in the GitHub API), not the upstream project.
+> Upstream is **`cheaper-inference/OmniRoute`** (created by Diego Souza / diegosouzapw): ~93k stars,
+> 14.7k forks, MIT, TypeScript/Next.js, default branch `release/v3.8.56`, actively pushed 2026-12-09.
+> Verified from `package.json` + README on that branch: one OpenAI-compatible `/v1` over 423 providers
+> (66 with free access, 284 free models), **quota-aware fallback** on limit, per-quota tracking,
+> **22 routing strategies**, token compression, **encrypted keys**, better-sqlite3 storage, MCP integration,
+> `packages/browser-pool`, automatic detection of installed CLI agents, and a **router evaluation harness**
+> (`scripts/router-eval/`, `eval:router`, `eval:router:compare`). Distribution: npm `omniroute` bin,
+> Docker `cheaperinference/omniroute`, desktop releases; Node `>=22.22.2 <23 || >=24.0.0 <27`.
+> **So "no evidence of multi-account-per-provider support" below is not a finding about real OmniRoute.**
+> Deval's direction (2026-12-09): extract the multi-account/quota-fallback **capability**, not the product;
+> and since the orchestrator is **Python-only** (Rust only for later hot paths), this means
+> **porting that logic to Python with attribution**, not vendoring TypeScript or adopting the gateway.
+> Sources fetched 2026-12-09: `https://api.github.com/repos/ChrisCompton/omniroute` (`"fork": true` + `parent`),
+> `https://raw.githubusercontent.com/cheaper-inference/OmniRoute/release/v3.8.56/README.md`,
+> `https://raw.githubusercontent.com/cheaper-inference/OmniRoute/release/v3.8.56/package.json`.
+
 ## Does it exist? (what you found, URLs)
 
 **Yes, but it is a different project than the name might suggest.**

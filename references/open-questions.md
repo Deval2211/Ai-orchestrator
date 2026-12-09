@@ -10,7 +10,7 @@ The documentation is complete enough for design review. The following questions 
 | ID | Question | Current recommendation | Why it remains open |
 |---|---|---|---|
 | U1 | What is the final project name? | Keep **AI Orchestrator** as the working name | Cosmetic; does not block a prototype |
-| U2 | Which resource should run ambiguous System 1 classifications? | Evaluate Kilo Auto Free, an OpenCode free model, and a restored FreeLLMAPI decision route; choose from measured accuracy/privacy | Provider churn and confidential-data constraints make a permanent model choice premature |
+| U2 | Which model should run ambiguous System 1 classifications? **Resolved 2026-12-07: local Julia 1.5 decision model** behind a typed `choice`/`score`/`noul` adapter; exact Julia-1 checkpoint fallback | Shadow-mode measurement against deterministic rules on the versioned evaluation set (E6) | Resource selected; confidence threshold and shadow-promotion criteria remain open until E6 evidence exists |
 | U3 | Should FreeLLMAPI be restored as the primary model gateway? | Integrate optionally after health/contract checks; keep direct configured resources usable | Its service was inactive and its working tree heavily modified on 2026-11-19 |
 | U4 | Which coding CLIs belong in the first supported wave after the first vertical slice? | OpenCode first, then Kiro; add others through the same adapter/capability contract | Installation, account isolation and native protocol behavior require per-tool proof |
 | U5 | Which task classes require mandatory human review? | Require review for consequential external writes and uncertain mutations; calibrate repository tasks by risk | Completion policy affects autonomy and safety |

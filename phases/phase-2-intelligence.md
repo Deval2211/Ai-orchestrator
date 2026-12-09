@@ -15,12 +15,13 @@ Add the System 1 router: explainable requirement extraction, capability/privacy 
 - [ ] Define local capability tiers and prove they order candidates rather than pretending to be universal benchmarks.
 - [ ] Measure baseline routing accuracy and ambiguous-task rate.
 
-### 2.2 Bounded model classification
+### 2.2 Bounded decision-model classification
 
-- [ ] Add schema-validated classification only for tasks that are ambiguous under deterministic rules.
-- [ ] Make classifier provider/model configurable and privacy-aware.
-- [ ] Compare candidate free resources by accuracy, latency, availability and data-use terms.
-- [ ] Fail closed or produce a conservative plan on malformed/unavailable classification.
+- [ ] Add a local System One decision-model adapter (typed `choice`/`score`/`noul`, no text generation) for tasks that are ambiguous under deterministic rules; primary checkpoint is Julia 1.5 (144M, Apache-2.0, CPU), with the exact Julia-1 checkpoint as fallback behind the same adapter.
+- [ ] Enforce the decision-model token budget (1,024 shared; question plus options at most 512; each option at most 48 tokens) by sending the normalized requirement object as state, never raw repository dumps.
+- [ ] Run the decision model in shadow mode first: log its predictions while rules decide, then compare accuracy, latency, and calibration against deterministic rules and the Julia-1 fallback on the versioned evaluation set.
+- [ ] Promote the decision model from shadow mode only after it beats deterministic rules on the evaluation set; calibrate confidence thresholds on labelled operator tasks, not vendor benchmarks.
+- [ ] Fail closed or produce a conservative plan on malformed/unavailable/low-confidence classification.
 
 ### 2.3 Candidate selection
 

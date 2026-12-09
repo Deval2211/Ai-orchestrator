@@ -1,0 +1,173 @@
+# Feature Donor Map — AI Orchestrator
+
+**Status:** planning reference, written 2026-12-09. No implementation exists yet.
+**Owner decisions baked in:** Python-only orchestrator (P1 unchanged); Rust only for later,
+profile-proven hot paths (PyO3/maturin at that point); reuse other projects' capabilities
+**without adopting their products**; Hermes remains the primary interface; A1 `hermes-host`
+is the control plane, the laptop is the execution plane; Julia 1.5 supplies ranked-MCQ
+decisions with best-available → next-best fallback and no confidence-threshold gate.
+
+## 1. Reuse tiers (be honest about which is which)
+
+| Tier | Meaning | License duty |
+|---|---|---|
+| **Port logic** | Re-implement a donor's specific module in Python, keeping its semantics and field names where practical | Keep MIT/Apache-2.0 notice in the ported module, mark changes, add parity tests |
+| **Vendor data** | Copy non-code artifacts (TOML detection rules, schemas, catalog semantics) | Keep the donor LICENSE + attribution beside the data |
+| **Use library** | Add a Python dependency and call it | Normal dependency + license inventory |
+| **Already have** | Hermes Kanban, `delegate_task`, credential pools, `fallback_providers`, `browser_exec`/CDP, ssh terminal backend | Do not rebuild |
+
+Porting does **not** inherit the donor's tests, upstream fixes, or feature parity. Every ported
+module needs its own parity test below before it is advertised as supported.
+
+## 2. Donor correction (important)
+
+`ChrisCompton/omniroute` — assessed in `parts/05-api-gateway.md` — is a **fork** (`"fork": true`).
+The upstream donor is **`cheaper-inference/OmniRoute`** (Diego Souza / diegosouzapw): ~93k stars,
+MIT, TypeScript/Next.js, branch `release/v3.8.56`, pushed 2026-12-09. Verified from its README and
+`package.json`: OpenAI-compatible `/v1` over 423 providers (66 with free access, 284 free models),
+**quota-aware fallback**, per-quota tracking, **22 routing strategies**, token compression,
+encrypted keys, better-sqlite3, MCP integration, `packages/browser-pool`, CLI-agent detection,
+and **`scripts/router-eval/`** (`eval:router`, `eval:router:compare`). Node `>=22.22.2 <23 || >=24 <27`
+— irrelevant to us at runtime because we **port**, we do not run it.
+
+## 3. Feature → donor map
+
+| # | Feature (our docs) | Donor project(s) | What we take | Tier / phase |
+|---|---|---|---|---|
+| 1 | Free-tier provider/model catalog + quota metadata | **OmniRoute**, local `~/freellmapi` | Catalog schema, free/quota/reset fields, sync + retirement logic | Port + data · P1 |
+| 2 | Multi-account per provider, rotation on exhaustion | **OmniRoute**, LiteLLM, CC Switch, Hermes pools | Account pool, per-account health/quota, rotation semantics | Port · P1 |
+| 3 | Cost-aware "smallest capable" routing | **RouteLLM** (Apache-2.0, Python), LiteLLM `lowest_cost`/`complexity_router`, Hermes `route_ledger` | Cost/quality threshold calibration, tier→route mapping, outcome learning | Use/port · P2 |
+| 4 | System One MCQ decisions | **Julia 1.5** (Apache-2.0), Kev-0.8B (fallback), vLLM-SR d3 (heavy fallback) | `choice/score/noul` adapter, option construction, malformed-output re-ask | Python runtime + adapter · P2 |
+| 5 | Token compression for long context | **microsoft/LLMLingua** (MIT, Python), OmniRoute compression (reference) | Optional compressor with force-keep tokens + quality gate | Use library · P2/P3 optional |
+| 6 | CLI watchability: capabilities + normalized events | **T3 Code** `provider-core` + `contracts` (MIT) | Adapter contract, event union, native session/thread/turn IDs | Port · P1/P3 |
+| 7 | Watch running subagents / parent-child tree | **herdr-core** + `herdr` (Apache-2.0) | Registry with `parent:` links, snapshot+subscribe, `wait(children=recursive)`, completion notes | Port · P1/P3 |
+| 8 | Agent state detection rules | **herdr** `detect/manifests/*.toml`, integration scripts | 20+ ready-made rules (claude, codex, opencode, kiro, pi…) | **Vendor data** · P3 |
+| 9 | OpenCode/Kiro/Pi structured adapters | **T3 adapters**, ACP (`agentclientprotocol`), AionUi/aioncore seed data | OpenCode session/turn handling first; ACP as generic fallback | Port + ACP client lib · P3 |
+| 10 | Durable lane, review/rework, artifacts, per-task model+skills | **Hermes Kanban** (already), T3 `EventSink`/`EffectWorker` (pattern) | Kanban as-is; outbox only if a measured gap appears | Already have · P1 |
+| 11 | Retry / cooldown / circuit breaker per account | CC Switch `provider_router`/`circuit_breaker`, LiteLLM cooldowns, **Hermes `fallback_providers`** | Failure classes, cooldown windows, reset-aware switching | Port small policy module · P1/P2 |
+| 12 | Cross-resource handoff with context bundle | T3 `ProviderSwitchService`, Pi handoff summaries | Bundle schema + privacy/workspace revalidation | Port · P3 |
+| 13 | Worktree/workspace isolation | T3 `vcs/worktree*`, Hermes `delegate_task` worktrees (already) | Safe create/cache/remove rules; only for mutating tasks | Port or use Hermes · P3 |
+| 14 | Secret references only, no raw secrets | Hermes secret refs/pools (already), LiteLLM credential resolution, CC Switch as **anti-pattern** (plaintext) | Reference-only secrets, adapter-boundary redaction | Already have + guard · P1 |
+| 15 | PII/privacy redaction in bundles and events | **microsoft/presidio** (MIT, Python), Hermes redaction helpers | Detection + redaction before persist/egress | Use library · P1/P3 |
+| 16 | Usage/cost per resource instance | CC Switch `usage_stats` + pricing calculator, OmniRoute usage accounting, LiteLLM spend tracking | Token/cost model, per-account/session rollups, unknown stays unknown | Port · P2/P5 |
+| 17 | Router evaluation + labelled task set | **OmniRoute `scripts/router-eval`**, RouteLLM eval, Hermes `route_ledger` | Eval harness shape, evidence ledger, comparison reports | Port · P2 |
+| 18 | Browser AI-provider sessions | **browser-use** (MIT, Python), Hermes `browser_exec`/CDP (already), OmniRoute `browser-pool` (reference) | Dedicated profiles, CDP control, manual-auth pause, no cookie export | Use library/Hermes · P4 |
+| 19 | Remote execution on laptop/spare hosts | herdr-core `machine.*`, **Hermes ssh terminal backend** (already live) | Remote exec/file semantics only if the lane needs them | Mostly already have · P1 |
+| 20 | Per-task/thread MCP scoping | Hermes native MCP (already), T3 `McpProviderSessions`/contracts, AionUi `aionui-mcp` | Session scoping + tool filters | Port scoping only · P3 |
+
+## 4. Target Python package layout (proposed)
+
+```text
+orchestrator/
+  registry/        # instances = type + driver + account + model-route scope; declared vs observed
+  catalog/         # free-tier/provider catalog sync, quota observations, retirement
+  routing/         # hard filters, ranked-MCQ option sets, Julia adapter, rotation policy
+  execution/       # plan/execute records, idempotency, attempts, Kanban lane glue
+  events/          # T3-shaped normalized event models + event sink
+  watch/           # Herdr-shaped process/subagent registry, parent-child tree, state detection
+  adapters/        # direct_api, opencode (ACP/SDK), generic_acp, browser (P4)
+  handoff/         # context bundles, privacy/workspace revalidation
+  usage/           # token/cost accounting and rollups
+  privacy/         # secret references, redaction, trust classes
+  eval/            # labelled task set, parity fixtures, routing reports
+  mcp_server/      # thin Hermes-facing surface only (no second control plane)
+```
+
+## 5. Extraction specs (source → Python module → parity test)
+
+### 5.1 T3 Code — CLI watchability and execution semantics
+
+Donor: `https://github.com/pingdotgg/t3code` (MIT). Research pin: `a6d2bed55b8ea1b4be27c9c77fdd65e0e7d479d5`
+(`13_T3_CODE_ORCHESTRATION.md`); re-pin the extraction commit when cloning. Current `main` confirms
+`packages/provider-core/src/server/` still contains the modules below.
+
+| Donor source | Python target | Parity test |
+|---|---|---|
+| `packages/provider-core/src/server/ProviderAdapter.ts` (37 KB: capabilities, `ProviderAdapterV2Event`) | `events/models.py`, `adapters/base.py` | `test_event_schema_parity.py` — validate recorded donor events against our Pydantic models; `test_capability_truthfulness.py` — unsupported capability ⇒ reject/fallback, never pretend |
+| `packages/contracts/` (event/thread schemas, `mcpToolkits.ts`) | `events/schemas.py`, `mcp_server/scoping.py` | `test_contract_field_names.py` — required fields and ID separation (app task vs native session/thread/turn) |
+| `provider-core/src/server/ProviderHost.ts`, `ModelCatalog.ts`, `ProviderLatestVersions.ts` | `registry/host.py`, `catalog/models.py` | `test_instance_isolation.py` — two instances of one driver share no session/catalog state |
+| `provider-core/src/server/usage.ts`, `usageLimits.ts` | `usage/accounting.py` | `test_usage_rollup.py` — per-instance totals; unknown usage stays `None` |
+| `apps/server/src/orchestration-v2/Adapters/OpenCode2AdapterV2.ts` | `adapters/opencode.py` | `test_opencode_replay.py` — recorded native transcript → normalized events; live smoke gated on an installed CLI |
+| `apps/server/src/.../EventSink.ts`, `EffectWorker.ts` | `execution/outbox.py` (only if Kanban proves insufficient) | `test_intent_before_side_effect.py`, `test_duplicate_idempotency_key.py` — repeat key ⇒ no second upstream call |
+| `ProviderSwitchService.ts`, `ProviderRuntimeRecoveryService.ts` | `handoff/switch.py`, `execution/recovery.py` | `test_recovery_classes.py` — unaccepted ⇒ retry; accepted ⇒ resume/handoff; uncertain mutation ⇒ needs review, never blind replay |
+| `apps/server/src/vcs/worktreeRemoval.ts`, `worktreeCheckoutCache.ts` | `execution/workspaces.py` | `test_worktree_safety.py` — locked/dirty/submodule cases refuse unsafe removal |
+
+**Do not port:** `apps/web`, desktop, mobile, marketing, Effect-TS runtime, event/projection system
+on day one, provider-specific conditionals inside the router.
+
+### 5.2 Herdr — subagent watching and detection data
+
+Donors: `herdrdev/herdr-core`, `herdrdev/herdr` (Apache-2.0). Source evidence: `parts/01-herdr.md`.
+No published releases (`releases/latest` → 404), so this is a semantics/data donor, not a runtime dependency.
+
+| Donor source | Python target | Parity test |
+|---|---|---|
+| `crates/herdr-core/src/terminals.rs`, `runtime.rs`, `notes.rs` | `watch/registry.py` | `test_watch_tree.py` — child registered with `parent:` appears in the tree; child completion notifies parent |
+| `api.rs` + `schema/hc.openrpc.json` (`events.subscribe`, `terminal.wait`) | `watch/api.py` | `test_subscribe_snapshot_then_stream.py`; `test_wait_children_recursive.py` — returns only after all descendants finish |
+| `runtime/persistence.rs`, `paths.py` equivalent | `watch/state.py` | `test_registry_survives_restart.py` — atomic write + rehydrate; watcher restart does not kill watched processes |
+| `herdr/src/detect/manifests/*.toml` (20+ agents) | `watch/detection/rules/*.toml` (vendored data) | `test_detection_manifests.py` — every manifest parses; sample screen fixtures map to working/blocked/idle/done |
+| `herdr/src/integration/` per-agent scripts, `distribution/agent-detection/` | `watch/detection/` reference data | `test_agent_command_map.py` — detection rule ↔ adapter/agent mapping is explicit, no silent defaults |
+
+**Do not port:** the GUI/TUI, and the holder/PTY runtime unless we later support screen-scraped
+agents. That PTY runtime is a legitimate **future Rust hot-path candidate**, not day-one scope.
+
+### 5.3 OmniRoute — free-tier catalog, accounts, quota fallback
+
+Donor: `cheaper-inference/OmniRoute` (MIT), branch `release/v3.8.56`.
+Verified top-level layout only: `src/{app,domain,hooks,i18n,lib,middleware,mitm,models,server,shared,sse,store,types}`,
+`open-sse/`, `packages/browser-pool`, `scripts/router-eval/`, `docs/reference/FREE_TIERS.md`.
+**Exact account/quota files must be pinned by reading the clone during extraction — do not assume filenames.**
+
+| Donor area | Python target | Parity test |
+|---|---|---|
+| Account/key pool + per-provider quota state (locate in `src/server`, `src/lib`, `src/domain`, `open-sse/`) | `registry/accounts.py`, `routing/rotation.py` | `test_account_rotation.py` — account A 429/quota ⇒ next eligible account, never a tier bump; provider-wide caps stay shared |
+| Quota-aware fallback + reset handling | `routing/fallback.py` | `test_quota_fallback.py` — reset windows honored; exhausted account disabled until verified reset |
+| Free-tier catalog + `docs/reference/FREE_TIERS.md` counting rules | `catalog/free_tiers.py`, `catalog/sync.py` | `test_catalog_sync.py` — entries carry source timestamp; deprecated entries become ineligible; free rows are observations, not constants |
+| Usage/cost accounting | `usage/accounting.py` | `test_cost_rollup.py` — per-account and per-model totals reconcile with fixture usage |
+| `scripts/router-eval/` (`eval:router`, `eval:router:compare`) | `eval/router_eval.py` | `test_eval_report.py` — labelled task set produces choice/outcome/verification report comparable across router versions |
+
+**Do not port:** Next.js dashboard/UI, `src/mitm`, `packages/browser-pool` (revisit at P4),
+Electron/desktop, i18n, and its 22 routing strategies wholesale — port only the strategies our
+router actually uses (quota fallback, cost, capability tier).
+
+### 5.4 Supporting donors
+
+| Donor | Use for | Target / test |
+|---|---|---|
+| **lm-sys/RouteLLM** (Apache-2.0, Python) | Cost/quality threshold calibration, router evaluation ideas | `routing/cost_policy.py`; `test_cost_threshold.py` — calibrated threshold yields expected cheap/strong split on labelled tasks |
+| **microsoft/LLMLingua** (MIT, Python, `llmlingua/prompt_compressor.py`) | Optional token compression of long context | `handoff/compress.py`; `test_compression_quality.py` — force-kept tokens/instructions survive; task success unchanged on fixtures |
+| **SupersonicLabs/Julia-1.5** (Apache-2.0), Kev-0.8B fallback | Ranked-MCQ scoring | `routing/julia.py`; `test_julia_mcq.py` — valid probability distribution over options; malformed output ⇒ re-ask, never random execution |
+| **microsoft/presidio** (MIT, Python — re-verify license at adoption) | Redaction of bundles/events | `privacy/redact.py`; `test_redaction_boundaries.py` — secrets/PII never persisted or sent cross-resource |
+| **browser-use/browser-use** (MIT, Python ≥3.11) | P4 browser provider sessions | `adapters/browser.py`; `test_browser_auth_pause.py` — login/CAPTCHA pauses for user; no cookie export |
+| **LiteLLM** (MIT core; enterprise/ is commercial — exclude) | Reference for multi-deployment accounts, cooldowns, cost/complexity routing | Reference only; no enterprise code |
+| **CC Switch** (MIT, Rust) | `ManagedAccount`/`AuthBinding` shape, circuit breaker, usage math | Port shapes only; **do not copy plaintext credential storage** |
+| **AionUi/aioncore** (Apache-2.0, Rust) | ACP agent catalog + `acp_session` persistence ideas | `adapters/generic_acp.py`, `watch/state.py` references |
+
+## 6. Build order (spike first, then delta)
+
+| Step | Deliverable | Gate to proceed |
+|---|---|---|
+| **P0-a** | Julia 1.5 runs locally and scores a 5-option MCQ; record latency on A1 (2 vCPU) and laptop | Valid probabilities, bounded latency, malformed-output re-ask works |
+| **P0-b** | One direct API account + one coding CLI installed; Hermes `delegate_task`/Kanban runs a real task end to end | Real execution evidence, not mocks |
+| **P1** | `registry/`, `catalog/`, `watch/` skeleton + T3 event models + Hermes Kanban lane; read-only task with durable record | Events/queryable watch tree; no raw secrets; duplicate key safe |
+| **P2** | Julia ranked-MCQ routing + rotation + cost policy + eval set | Measured manual switches/week before vs after; cost per verified task |
+| **P3** | OpenCode adapter, subagent watch with detection manifests, handoff bundles, worktrees, second-agent verification | Two-account isolation proof; cross-CLI handoff preserves lineage |
+| **P4** | Browser provider sessions (browser-use/Hermes CDP) | Dedicated profile, manual-auth pause, no secret export |
+| **Rust later** | Only after profiling: PTY daemon, high-rate event parsing, compression hot loops | Written profiling evidence naming the bottleneck |
+
+## 7. Explicitly not built
+
+A second chat UI; a second Kanban/scheduler; a second model proxy when Hermes owns the route;
+a from-scratch PTY runtime on day one; a 22-strategy routing engine; a full OmniRoute/T3/Herdr fork;
+unbounded raw-provider-frame retention; direct writes to Hermes `state.db`.
+
+## 8. Verification status
+
+- Verified 2026-12-09 from upstream API/README/package.json: OmniRoute upstream identity + capabilities,
+  T3 `provider-core` module list, Herdr lack of releases, RouteLLM (Apache-2.0, Python), LLMLingua
+  (MIT, Python), browser-use (MIT, Python ≥3.11).
+- Verified locally: laptop has Python 3.12 + uv only (no Node/npm/pnpm/bun/cargo/rustc/go); old donor
+  clones are gone from `~/.hermes/cache/scratch/`; `~/freellmapi` is TypeScript with 305 dirty files
+  (reference only, do not build on that working tree).
+- **Not done:** no donor was executed; no extraction/parity test has run; OmniRoute's exact
+  account/quota source files and Presidio's license are still to be pinned at adoption time.

@@ -33,6 +33,7 @@ These choices make the design concrete enough to review and prototype. They may 
 | P8 | Execution rows/outbox before full event-sourced projections | Smallest design that provides idempotency and recovery | Load testing before adding projections |
 | P9 | OpenCode is the first coding-CLI candidate | Structured interfaces and native sessions | Validate installed version, ACP/HTTP path and account isolation |
 | P10 | Browser and local-model adapters follow the core API/CLI slices | Avoid making fragile or hardware-specific resources the foundation | One sanctioned vertical slice per resource type |
+| P11 | Local System One decision model: Julia 1.5 behind a typed `choice`/`score`/`noul` adapter (exact Julia-1 checkpoint fallback) | Decision models return probabilities without text generation; Julia 1.5 improves rule-following and option-reorder stability over Julia 1 at the same 144M size; local CPU inference keeps task text on the operator's machine | Approved 2026-12-07. Shadow-mode accuracy vs deterministic rules on the versioned evaluation set (E6) before it gets routing authority |
 
 ## 3. Change control
 

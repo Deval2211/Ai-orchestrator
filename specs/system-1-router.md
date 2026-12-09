@@ -91,16 +91,17 @@ flowchart TD
 
 Start with explicit user constraints and maintained task-shape rules. Do not send every goal to another model merely to discover that it needs a coding CLI.
 
-### 4.2 Model classification only when useful
+### 4.2 Decision model only when useful
 
-A bounded classifier may handle ambiguous domain/tier/capability extraction when:
+A bounded local System One decision model may handle ambiguous domain/tier/capability extraction when:
 
-- the goal is too ambiguous for rules;
-- its privacy terms allow the content;
-- a suitable configured free/low-cost resource is healthy;
-- its output validates against the requirement schema.
+- deterministic rules cannot resolve the goal;
+- inference runs locally, so task content stays on the operator's machine (router-only local inference; execution resources are unaffected);
+- the model is healthy and its output validates against the requirement schema.
 
-The exact model is configuration, not architecture. Candidates include Kilo Auto Free, an OpenCode free model, or a verified FreeLLMAPI decision route. A classifier failure produces a conservative plan or a request for clarification, never an unconstrained expensive execution.
+The selected decision model is **Julia 1.5** (144M parameters, Apache-2.0, CPU Python runtime) behind a typed `choice`/`score`/`noul` adapter. It is not a generative classifier: it generates no text and returns probabilities over caller-supplied options. Julia 1.5 is the Julia-1 successor with the same API and size; the exact Julia-1 checkpoint remains the fallback behind the same adapter (including its GGUF Q8_0 llama.cpp form). Token budget is shared across state, question, and options (1,024 tokens; question plus options at most 512, each option at most 48), so the router state is the normalized requirement object, not raw repository dumps; truncation must be flagged or rejected in strict mode.
+
+The decision model runs in **shadow mode first**: predictions are logged while deterministic rules decide, until measured accuracy on the versioned evaluation set (§9) beats the rules. Confidence thresholds are calibrated on the operator's own labelled tasks, not vendor benchmarks. A malformed, unavailable, or low-confidence decision produces a conservative plan or a request for clarification, never an unconstrained expensive execution.
 
 ## 5. Filtering and ordering
 
@@ -193,6 +194,7 @@ Record plan choice, execution outcome, verification verdict, latency, provider-r
 - A confidential task cannot select a resource with unsuitable or unknown data-use terms.
 - A deprecated model becomes ineligible after catalog refresh.
 - A duplicate plan/execute idempotency key never repeats upstream work.
+- The Julia 1.5 decision model runs shadow-only until its measured accuracy on the versioned evaluation set beats deterministic rules; low-confidence or malformed output falls back to rules.
 - A 429 triggers cooldown/fallback without increasing capability tier.
 - A failed verification triggers bounded rework/escalation with preserved lineage.
 - Every plan identifies who owns model/key routing inside the selected resource.

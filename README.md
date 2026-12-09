@@ -108,6 +108,7 @@ Ai-orchestrator/
 - T3 Code was inspected at commit `a6d2bed55b8ea1b4be27c9c77fdd65e0e7d479d5`; the analysis corrects older claims about account instances and PR support.
 - FreeLLMAPI's service was inactive when checked on 2026-11-19. It remains optional until restored and contract-tested.
 - OpenCode's official catalog showed free-model churn, and a direct DeepSeek free-model smoke test passed. Its ACP bridge was not used for the final research delegation because the bridge smoke test failed.
+- System 1 decision model selected on 2026-12-07: local Julia 1.5 (144M, Apache-2.0) behind a typed `choice`/`score`/`noul` adapter, shadow-mode until it beats deterministic rules on the versioned evaluation set. See [`specs/system-1-router.md`](specs/system-1-router.md) §4.2.
 - No implementation, provider installation, or production deployment is implied by these documents.
 
 ## Next checkpoint

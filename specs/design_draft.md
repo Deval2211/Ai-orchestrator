@@ -61,7 +61,7 @@ Create one local-first Python service with a small Hermes integration surface:
 
 1. **Hermes integration:** native MCP for planning, short execution, inspection, resume, and cancellation; Hermes Kanban for durable/long-running work and review.
 2. **Unified registry:** resources, independent accounts, declared capabilities, privacy policy, limits, and observed health.
-3. **System 1 router:** deterministic requirement extraction and policy filtering first; a bounded model classifier only for ambiguous tasks; capability-based selection and explicit escalation.
+3. **System 1 router:** deterministic requirement extraction and policy filtering first; a bounded local decision model (Julia 1.5) only for ambiguous tasks; capability-based selection and explicit escalation.
 4. **Execution coordinator:** thin adapters, normalized events, idempotent dispatch, artifacts, native session identifiers, and resource-level checkpoints.
 5. **Continuity layer:** Hermes correlation IDs, execution records, context bundles, and handoff history.
 6. **Safety and verification:** explicit trust classes, approval boundaries, secret redaction, adapter checks, and Hermes review/rework.
@@ -244,7 +244,7 @@ The orchestrator must not rebuild the second axis inside FreeLLMAPI.
 ```text
 Goal + constraints + context metadata
   → deterministic requirement extraction
-  → optional bounded model classification for ambiguity
+  → optional local decision-model classification for ambiguity (Julia 1.5, shadow mode)
   → hard policy filters
   → capability and health filters
   → smallest capable candidate
@@ -271,11 +271,11 @@ Start without training infrastructure:
 
 - explicit user constraints and adapter-independent rules first;
 - a small maintained evaluation set for task shapes and expected resource classes;
-- a bounded free/low-cost classifier only for ambiguous tasks, through a configured resource;
+- a local bounded decision model only for ambiguous tasks, behind a typed `choice`/`score`/`noul` adapter;
 - cache decisions by a hash of goal, constraints, and relevant registry version;
 - fail closed on malformed classification or use a conservative human-review route.
 
-The exact classifier model is configurable and may change. `kilo-auto/free`, an OpenCode free model, or a FreeLLMAPI decision endpoint are candidates, not permanent dependencies. Confidential prompts may not be sent to a free classifier with unsuitable data-use terms.
+The selected decision model is **Julia 1.5** (144M parameters, Apache-2.0, CPU Python runtime), approved 2026-12-07; the exact Julia-1 checkpoint is the fallback behind the same adapter. Julia 1.5 generates no text and returns probabilities over caller-supplied options. It runs in shadow mode first — predictions logged while deterministic rules decide — and is promoted only after measured accuracy on the versioned evaluation set beats the rules; confidence thresholds are calibrated on labelled operator tasks, not vendor benchmarks. Its token budget (1,024 shared across state, question, and options; question plus options at most 512; each option at most 48 tokens) is why the router state is the normalized requirement object, not raw repository dumps. Local inference keeps task text on the operator's machine, so confidential prompts are not sent to a hosted classifier.
 
 ### 8.4 Retry, fallback, and escalation are different
 
@@ -492,7 +492,7 @@ Each phase must produce a verified vertical result before expanding breadth.
 These are explicit and should not be silently filled during implementation:
 
 1. Final project name.
-2. Initial System 1 classifier resource and confidence threshold after evaluation; the architecture does not hardcode one.
+2. System 1 decision-model confidence threshold and shadow-promotion criteria after evaluation. The classifier resource itself is selected (local Julia 1.5, approved 2026-12-07; see §8.3) and the architecture does not hardcode the checkpoint behind the adapter.
 3. Whether FreeLLMAPI will be restored and designated the primary model gateway, or remain one optional adapter.
 4. Exact first-wave CLI set beyond the first vertical slice; OpenCode is the recommended first CLI because of its structured interfaces, not because every other CLI is excluded.
 5. Verification thresholds for automatic completion versus mandatory human review by task class.
