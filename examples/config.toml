@@ -1,0 +1,50 @@
+[orchestrator]
+# Keep the control plane local and inspectable.
+db_path = "~/.local/share/ai-orchestrator/orchestrator.db"
+artifact_dir = "~/.local/share/ai-orchestrator/artifacts"
+adapter_timeout_seconds = 60
+max_event_bytes = 65536
+max_artifact_bytes = 1048576
+
+[[resources]]
+id = "openai-main"
+type = "llm_api"
+adapter = "openai_compatible"
+enabled = true
+
+[resources.capabilities]
+domains = ["general", "code"]
+strength_tier = 3
+
+[resources.capabilities.features]
+streaming = true
+
+[resources.privacy]
+confidentiality = "review_required"
+training = "provider_dependent"
+retention = "unknown"
+
+[resources.selection]
+strength_tier = 3
+cost_tier = "byok"
+
+[resources.catalog]
+discovery = "provider_live_catalog"
+
+[[provider_instances]]
+id = "openai-main:default"
+resource_id = "openai-main"
+enabled = true
+
+[provider_instances.auth]
+method = "api_key_env"
+# Never put a raw credential here. Resolve env:NAME or file:PATH at use time.
+secret_refs = ["env:OPENAI_API_KEY"]
+
+[provider_instances.endpoint]
+base_url = "https://api.openai.com/v1"
+model = "gpt-4o-mini"
+temperature = 0
+
+[provider_instances.limits]
+concurrency = 1

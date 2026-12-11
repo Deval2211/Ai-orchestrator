@@ -1,0 +1,249 @@
+"""Declarative configuration loading and validation.
+
+Configuration is the declared side of the registry: resources, provider
+instances and local storage paths. Observed runtime state lives in SQLite.
+Raw credentials are never accepted here -- only secret references such as
+``env:OPENAI_API_KEY`` or ``file:/run/secrets/provider-key``.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from .errors import ConfigError, SecretResolutionError
+from .redaction import find_secret_patterns
+
+_SECRET_REF = re.compile(r"^(env|file):[^\s]+$")
+
+KNOWN_RESOURCE_TYPES = {
+    "llm_api",
+    "llm_gateway",
+    "local_model_server",
+    "coding_cli",
+    "browser_profile",
+    "browser_ai",
+    "mcp_service",
+}
+
+DEFAULT_TIMEOUT_SECONDS = 60.0
+
+
+def default_config_path() -> Path:
+    configured = os.environ.get("AI_ORCHESTRATOR_CONFIG")
+    if configured:
+        return Path(os.path.expanduser(os.path.expandvars(configured)))
+    return Path.home() / ".config" / "ai-orchestrator" / "config.toml"
+
+
+def _expand(value: str | None) -> str | None:
+    if value is None:
+        return None
+    return os.path.expandvars(os.path.expanduser(str(value)))
+
+
+def _as_bool(value, default: bool) -> bool:
+    if value is None:
+        return default
+    return bool(value)
+
+
+@dataclass(frozen=True)
+class ResourceConfig:
+    id: str
+    type: str
+    adapter: str
+    enabled: bool = True
+    capabilities: dict = field(default_factory=dict)
+    privacy: dict = field(default_factory=dict)
+    selection: dict = field(default_factory=dict)
+    catalog: dict = field(default_factory=dict)
+
+    @classmethod
+    def from_dict(cls, raw: dict) -> "ResourceConfig":
+        missing = [key for key in ("id", "type", "adapter") if not raw.get(key)]
+        if missing:
+            raise ConfigError(f"resource entry missing required field(s): {', '.join(missing)}")
+        if raw["type"] not in KNOWN_RESOURCE_TYPES:
+            raise ConfigError(
+                f"resource {raw['id']!r} has unknown type {raw['type']!r}; "
+                f"expected one of {sorted(KNOWN_RESOURCE_TYPES)}"
+            )
+        return cls(
+            id=str(raw["id"]),
+            type=str(raw["type"]),
+            adapter=str(raw["adapter"]),
+            enabled=_as_bool(raw.get("enabled"), True),
+            capabilities=dict(raw.get("capabilities") or {}),
+            privacy=dict(raw.get("privacy") or {}),
+            selection=dict(raw.get("selection") or {}),
+            catalog=dict(raw.get("catalog") or {}),
+        )
+
+
+@dataclass(frozen=True)
+class ProviderInstanceConfig:
+    id: str
+    resource_id: str
+    enabled: bool = True
+    auth: dict = field(default_factory=dict)
+    environment: dict = field(default_factory=dict)
+    process: dict = field(default_factory=dict)
+    privacy_overrides: dict = field(default_factory=dict)
+    limits: dict = field(default_factory=dict)
+    endpoint: dict = field(default_factory=dict)
+
+    @property
+    def secret_refs(self) -> list[str]:
+        refs = self.auth.get("secret_refs") or []
+        return [str(ref) for ref in refs]
+
+    @classmethod
+    def from_dict(cls, raw: dict) -> "ProviderInstanceConfig":
+        missing = [key for key in ("id", "resource_id") if not raw.get(key)]
+        if missing:
+            raise ConfigError(
+                f"provider instance entry missing required field(s): {', '.join(missing)}"
+            )
+        auth = dict(raw.get("auth") or {})
+        refs = auth.get("secret_refs") or []
+        if not isinstance(refs, list):
+            raise ConfigError(f"provider instance {raw['id']!r}: auth.secret_refs must be a list")
+        for ref in refs:
+            if not isinstance(ref, str) or not _SECRET_REF.match(ref):
+                raise ConfigError(
+                    f"provider instance {raw['id']!r}: invalid secret reference {ref!r}; "
+                    "expected env:NAME or file:PATH (never a raw credential)"
+                )
+        return cls(
+            id=str(raw["id"]),
+            resource_id=str(raw["resource_id"]),
+            enabled=_as_bool(raw.get("enabled"), True),
+            auth=auth,
+            environment=dict(raw.get("environment") or {}),
+            process=dict(raw.get("process") or {}),
+            privacy_overrides=dict(raw.get("privacy_overrides") or {}),
+            limits=dict(raw.get("limits") or {}),
+            endpoint=dict(raw.get("endpoint") or {}),
+        )
+
+
+@dataclass(frozen=True)
+class OrchestratorConfig:
+    db_path: Path
+    artifact_dir: Path
+    max_event_bytes: int = 65_536
+    max_artifact_bytes: int = 1_048_576
+    adapter_timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS
+    resources: tuple[ResourceConfig, ...] = ()
+    provider_instances: tuple[ProviderInstanceConfig, ...] = ()
+    source_path: Path | None = None
+
+    def resource(self, resource_id: str) -> ResourceConfig | None:
+        return next((r for r in self.resources if r.id == resource_id), None)
+
+    def instance(self, instance_id: str) -> ProviderInstanceConfig | None:
+        return next((i for i in self.provider_instances if i.id == instance_id), None)
+
+
+def _validate_no_raw_secrets(raw: dict, where: str) -> None:
+    """Reject credential-looking values outside secret reference fields."""
+
+    def walk(value, path: str) -> None:
+        if isinstance(value, dict):
+            for key, item in value.items():
+                if key in {"secret_refs", "secret_ref"}:
+                    continue
+                walk(item, f"{path}.{key}" if path else str(key))
+        elif isinstance(value, list):
+            for index, item in enumerate(value):
+                walk(item, f"{path}[{index}]")
+        elif isinstance(value, str):
+            patterns = find_secret_patterns(value)
+            if patterns:
+                raise ConfigError(
+                    f"{where}: {path} looks like a raw secret ({', '.join(patterns)}). "
+                    "Use auth.secret_refs with env:NAME or file:PATH instead."
+                )
+
+    walk(raw, "")
+
+
+def load_config(path: str | Path | None = None) -> OrchestratorConfig:
+    source = Path(path) if path is not None else default_config_path()
+    source = source.expanduser()
+    if not source.exists():
+        raise ConfigError(
+            f"configuration file not found: {source}. "
+            "Create one from examples/config.toml or set AI_ORCHESTRATOR_CONFIG."
+        )
+    try:
+        with source.open("rb") as handle:
+            raw = tomllib.load(handle)
+    except tomllib.TOMLDecodeError as exc:
+        raise ConfigError(f"invalid TOML in {source}: {exc}") from exc
+
+    _validate_no_raw_secrets(raw, str(source))
+
+    orchestrator = raw.get("orchestrator") or {}
+    base_dir = source.parent
+    db_path = Path(_expand(orchestrator.get("db_path")) or base_dir / "orchestrator.db")
+    artifact_dir = Path(_expand(orchestrator.get("artifact_dir")) or base_dir / "artifacts")
+
+    resources = tuple(ResourceConfig.from_dict(item) for item in raw.get("resources") or [])
+    instances = tuple(
+        ProviderInstanceConfig.from_dict(item) for item in raw.get("provider_instances") or []
+    )
+
+    if len({r.id for r in resources}) != len(resources):
+        raise ConfigError("duplicate resource id in configuration")
+    if len({i.id for i in instances}) != len(instances):
+        raise ConfigError("duplicate provider instance id in configuration")
+    known = {r.id for r in resources}
+    for instance in instances:
+        if instance.resource_id not in known:
+            raise ConfigError(
+                f"provider instance {instance.id!r} references unknown resource "
+                f"{instance.resource_id!r}"
+            )
+
+    try:
+        timeout = float(orchestrator.get("adapter_timeout_seconds", DEFAULT_TIMEOUT_SECONDS))
+        max_event_bytes = int(orchestrator.get("max_event_bytes", 65_536))
+        max_artifact_bytes = int(orchestrator.get("max_artifact_bytes", 1_048_576))
+    except (TypeError, ValueError) as exc:
+        raise ConfigError(f"invalid numeric orchestrator setting: {exc}") from exc
+
+    return OrchestratorConfig(
+        db_path=db_path,
+        artifact_dir=artifact_dir,
+        max_event_bytes=max_event_bytes,
+        max_artifact_bytes=max_artifact_bytes,
+        adapter_timeout_seconds=timeout,
+        resources=resources,
+        provider_instances=instances,
+        source_path=source,
+    )
+
+
+def resolve_secret(ref: str) -> str:
+    """Resolve a secret reference at use time. Never persist the result."""
+    scheme, _, target = ref.partition(":")
+    if scheme == "env":
+        value = os.environ.get(target)
+        if not value:
+            raise SecretResolutionError(f"environment secret {target!r} is not set")
+        return value
+    if scheme == "file":
+        path = Path(os.path.expanduser(os.path.expandvars(target)))
+        try:
+            value = path.read_text(encoding="utf-8").strip()
+        except OSError as exc:
+            raise SecretResolutionError(f"cannot read secret file {path}: {exc}") from exc
+        if not value:
+            raise SecretResolutionError(f"secret file {path} is empty")
+        return value
+    raise SecretResolutionError(f"unsupported secret reference scheme in {ref!r}")

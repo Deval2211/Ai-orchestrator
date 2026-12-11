@@ -1,0 +1,44 @@
+[orchestrator]
+db_path = "~/.local/share/ai-orchestrator/orchestrator.db"
+artifact_dir = "~/.local/share/ai-orchestrator/artifacts"
+adapter_timeout_seconds = 60
+max_event_bytes = 65536
+max_artifact_bytes = 1048576
+
+[[resources]]
+id = "groq-gpt-oss"
+type = "llm_api"
+adapter = "openai_compatible"
+enabled = true
+
+[resources.capabilities]
+domains = ["general", "code"]
+strength_tier = 3
+
+[resources.capabilities.features]
+streaming = true
+
+[resources.privacy]
+confidentiality = "review_required"
+training = "provider_dependent"
+retention = "unknown"
+
+[resources.selection]
+strength_tier = 3
+cost_tier = "free_or_byok"
+
+[[provider_instances]]
+id = "groq-gpt-oss:default"
+resource_id = "groq-gpt-oss"
+enabled = true
+
+[provider_instances.auth]
+method = "api_key_env"
+# Export GROQ_API_KEY in the environment that runs the orchestrator.
+secret_refs = ["env:GROQ_API_KEY"]
+
+[provider_instances.endpoint]
+base_url = "https://api.groq.com/openai/v1"
+model = "openai/gpt-oss-20b"
+temperature = 0
+max_tokens = 512
