@@ -1,5 +1,7 @@
 # Candidate Resource Catalog
 
+> **SUPERSEDED 2026-12-11:** Canonical architecture is [`v2-architecture.md`](v2-architecture.md). Retained for history/rationale; conflicts resolve via [`v1-to-v2-decision-map.md`](v1-to-v2-decision-map.md).
+
 **Status:** dated research input for the registry, not a static allowlist  
 **Primary-source verification date:** 2026-11-19  
 **Rule:** confirm live availability, account requirements, limits, and privacy during onboarding and refresh. A table entry is not a promise of future service.  

@@ -8,6 +8,7 @@ smallest capable resource. Model-based ambiguity classification is Phase 2.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from typing import Any
 
 from .errors import NoEligibleResourceError
@@ -80,16 +81,25 @@ class PlanResult:
 
 
 class Router:
-    def __init__(self, registry: Registry) -> None:
+    def __init__(self, registry: Registry, config=None) -> None:
         self.registry = registry
+        self.config = config or registry.config
 
-    def plan(self, goal: str, requirements: Requirements | None = None) -> PlanResult:
-        requirements = requirements or Requirements.from_dict(None, goal)
-        candidates = self.registry.candidates()
+    def ranked_instances(self, requirements: Requirements) -> list[dict[str, Any]]:
+        """Eligible candidates, best first, re-read from live observed state.
+
+        Used by the executor for ranked fallback rotation; deterministic until the
+        Julia MCQ ranker replaces the ordering source.
+        """
+        eligible, _ = self._evaluate(requirements)
+        return eligible
+
+    def _evaluate(
+        self, requirements: Requirements
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         evaluated: list[dict[str, Any]] = []
         eligible: list[tuple[tuple[int, int, str], dict[str, Any]]] = []
-
-        for candidate in candidates:
+        for candidate in self.registry.candidates():
             reasons = self._ineligible_reasons(candidate, requirements)
             evaluated.append(
                 {
@@ -106,6 +116,13 @@ class Router:
             strength = int(selection.get("strength_tier", 5))
             cost = _COST_RANK.get(str(selection.get("cost_tier", "unknown")).lower(), 4)
             eligible.append(((strength, cost, candidate["instance"]["id"]), candidate))
+        eligible.sort(key=lambda item: item[0])
+        return [candidate for _, candidate in eligible], evaluated
+
+    def plan(self, goal: str, requirements: Requirements | None = None) -> PlanResult:
+        requirements = requirements or Requirements.from_dict(None, goal)
+        candidates = self.registry.candidates()
+        eligible, evaluated = self._evaluate(requirements)
 
         if not eligible:
             raise NoEligibleResourceError(
@@ -113,8 +130,7 @@ class Router:
                 detail={"requirements": requirements.__dict__, "candidates": evaluated},
             )
 
-        eligible.sort(key=lambda item: item[0])
-        _, chosen = eligible[0]
+        chosen = eligible[0]
         resource = chosen["resource"]
         instance = chosen["instance"]
         selection = resource.get("selection") or {}
@@ -147,6 +163,26 @@ class Router:
                 "reason": explanation,
             },
             "candidates": evaluated,
+            "ranked_candidates": [
+                {
+                    "provider_instance_id": item["instance"]["id"],
+                    "resource_id": item["resource"]["id"],
+                    "adapter": item["resource"]["adapter"],
+                    "strength_tier": int((item["resource"].get("selection") or {}).get("strength_tier", 5)),
+                    "cost_tier": (item["resource"].get("selection") or {}).get("cost_tier", "unknown"),
+                }
+                for item in eligible
+            ],
+            "fallback_candidates": [item["instance"]["id"] for item in eligible[1:]],
+            "limits": {
+                "max_attempts": self.config.limits.max_attempts,
+                "hard_ceiling": self.config.limits.hard_ceiling,
+            },
+            "ranking": {
+                "configured_source": self.config.routing.ranking_source,
+                "used_source": "deterministic",
+                "fallback": self.config.routing.ranking_source != "deterministic",
+            },
             "approval_required": bool(approval_reasons),
             "approval_reasons": approval_reasons,
             "catalog_versions": {
@@ -179,12 +215,30 @@ class Router:
             reasons.append(f"not the preferred instance {requirements.preferred_instance!r}")
 
         status = state.get("status") or "registered"
-        if status not in _ELIGIBLE_STATES:
+        cooldown = state.get("cooldown_until")
+        cooldown_active = False
+        if cooldown:
+            try:
+                until = datetime.fromisoformat(str(cooldown).replace("Z", "+00:00"))
+                if until.tzinfo is None:
+                    until = until.replace(tzinfo=timezone.utc)
+                cooldown_active = until > datetime.now(timezone.utc)
+            except ValueError:
+                reasons.append("provider instance has an invalid cooldown timestamp")
+                cooldown_active = True
+        # An expired cooldown makes the account eligible again; anything else
+        # outside the healthy set (disabled, authentication_required) stays out.
+        if status not in _ELIGIBLE_STATES and not (
+            status == "cooldown" and cooldown and not cooldown_active
+        ):
             reasons.append(f"observed health status is {status!r}")
-        if state.get("cooldown_until"):
+        if status == "cooldown" and (cooldown_active or not cooldown):
             reasons.append("provider instance is in cooldown")
-        if state.get("available") is False and status != "degraded":
+        if state.get("available") is False and status not in {"degraded", "cooldown"}:
             reasons.append("observed state is unavailable")
+        quota = state.get("quota_remaining")
+        if quota is not None and quota <= 0:
+            reasons.append("provider instance quota is exhausted")
 
         if requirements.confidentiality == "confidential":
             classification = str(privacy.get("confidentiality", "unknown")).lower()

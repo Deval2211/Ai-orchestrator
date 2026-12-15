@@ -1,7 +1,7 @@
 # Open Questions
 
 **Status:** U1–U6 closed by user decision on 2026-12-11; E1–E8 remain evidence items
-**Canonical design:** [`../specs/design_draft.md`](../specs/design_draft.md)
+**Canonical design:** [`../specs/v2-architecture.md`](../specs/v2-architecture.md) (v1 `design_draft.md` superseded; see [`../specs/v1-to-v2-decision-map.md`](../specs/v1-to-v2-decision-map.md))
 
 The documentation is complete enough for design review. The decisions below were approved by the user; evidence items must not be claimed as supported before their acceptance signal exists.
 

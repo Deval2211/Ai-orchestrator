@@ -97,6 +97,12 @@ uv run ai-orchestrator serve              # MCP over stdio for Hermes
 currently listed model. `examples/config.toml` is the generic OpenAI-compatible
 template; edit `base_url`, `model` and the secret reference for another provider.
 
+Execution behavior is configuration too: `[limits]` (`max_attempts`, `hard_ceiling`),
+`[failure_policy]` (`cooldown_seconds`, `jitter_max`, `quota_disables_account`) and
+`[routing]` (`ranking_source = "deterministic" | "julia"`). Defaults match v2 §6; a
+`julia` setting falls back to deterministic ranking when Julia is not installed, so the
+app runs with zero decision-model dependencies.
+
 The deterministic `fake` adapter runs the whole path without network access; see
 [`tests/`](tests/) and the CLI `smoke` command. The MCP server exposes
 `plan_task`, `execute_task`, `get_execution` and `list_resources` over stdio.
@@ -138,6 +144,7 @@ Ai-orchestrator/
 ## Current verification notes
 
 - Phase 1 is implemented and verified locally: deterministic planning, durable SQLite records, idempotent execution, redaction, health checks, an OpenAI-compatible adapter, and the four MCP tools. The test suite runs without network access via the `fake` adapter.
+- Step 2 hardening (2026-12-15): verification now gates success, failures rotate through ranked eligible accounts with lineage and attempt bounds (3, ceiling 5), rate limits/quota apply cooldowns or disable the account, HTTP 402 is mapped, and expired cooldowns become eligible again. Limits, failure policy and ranking source are validated TOML config with the shipped defaults. `uv run pytest -q` → **56 passed**.
 - Live smoke passed on 2026-12-11 through Groq `openai/gpt-oss-20b`: `/models` health was healthy, one bounded completion returned three bullets, all verification checks passed, and a repeated execute key returned the same execution with no second upstream request.
 - The actual Hermes-host smoke (tool discovery/history inside Hermes) is still pending; the MCP stdio handshake was verified with the official MCP client.
 - T3 Code was inspected at commit `a6d2bed55b8ea1b4be27c9c77fdd65e0e7d479d5`; the analysis corrects older claims about account instances and PR support.

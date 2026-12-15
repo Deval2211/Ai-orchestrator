@@ -1,5 +1,7 @@
 # Architecture
 
+> **SUPERSEDED 2026-12-11:** Canonical architecture is [`v2-architecture.md`](v2-architecture.md). Retained for history/rationale; conflicts resolve via [`v1-to-v2-decision-map.md`](v1-to-v2-decision-map.md).
+
 **Status:** proposed canonical architecture; no implementation yet
 **Master specification:** [`design_draft.md`](design_draft.md)
 

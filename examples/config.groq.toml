@@ -5,6 +5,19 @@ adapter_timeout_seconds = 60
 max_event_bytes = 65536
 max_artifact_bytes = 1048576
 
+[limits]
+max_attempts = 3
+hard_ceiling = 5
+
+[failure_policy]
+cooldown_seconds = [60, 300, 1800]
+jitter_max = 0.2
+quota_disables_account = true
+
+[routing]
+ranking_source = "deterministic"
+
+
 [[resources]]
 id = "groq-gpt-oss"
 type = "llm_api"

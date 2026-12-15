@@ -24,9 +24,14 @@ from .errors import (
 )
 from .redaction import bound_text, find_secret_patterns, redact
 from .registry import Registry
+from .router import Requirements, Router
 from .util import dumps, loads, new_id, request_hash, sha256_text, utc_now
 
 TERMINAL_STATES = {"succeeded", "failed", "cancelled", "needs_review"}
+
+#: v2 §6 attempt bounds; the plan may lower the count but never exceed the ceiling.
+DEFAULT_MAX_ATTEMPTS = 3
+HARD_CEILING = 5
 
 
 class Executor:
@@ -41,6 +46,7 @@ class Executor:
         self.registry = registry
         self.config = config
         self.adapter_factory = adapter_factory
+        self.router = Router(registry, config)
 
     # -- public operations -----------------------------------------------------
 
@@ -205,7 +211,6 @@ class Executor:
         self, conn: sqlite3.Connection, plan: dict[str, Any], idempotency_key: str, digest: str
     ) -> str:
         execution_id = new_id("exec")
-        attempt_id = new_id("att")
         now = utc_now()
         chosen = plan.get("chosen") or {}
         instance_id = chosen.get("provider_instance_id")
@@ -234,16 +239,11 @@ class Executor:
                 detail={"idempotency_key": idempotency_key},
             ) from exc
         conn.execute(
-            "INSERT INTO attempts (id, execution_id, attempt_number, state, started_at) "
-            "VALUES (?, ?, 1, 'starting', ?)",
-            (attempt_id, execution_id, now),
-        )
-        conn.execute(
             "INSERT INTO outbox (execution_id, state, attempts, available_at, updated_at) "
-            "VALUES (?, 'running', 1, ?, ?)",
+            "VALUES (?, 'running', 0, ?, ?)",
             (execution_id, now, now),
         )
-        self._append_event(conn, execution_id, attempt_id, "execution.started", {
+        self._append_event(conn, execution_id, None, "execution.started", {
             "plan_id": plan["id"],
             "selected_provider_instance_id": instance_id,
         }, provider_instance_id=instance_id)
@@ -252,57 +252,117 @@ class Executor:
     # -- dispatch --------------------------------------------------------------
 
     def _dispatch(self, execution_id: str, plan: dict[str, Any]) -> None:
-        chosen = plan.get("chosen") or {}
-        instance_id = chosen.get("provider_instance_id")
-        if not instance_id:
-            self._fail(execution_id, OrchestratorError("plan has no selected provider instance"))
-            return
-
-        candidate = next(
-            (item for item in self.registry.candidates() if item["instance"]["id"] == instance_id),
-            None,
-        )
-        if (
-            candidate is None
-            or not candidate["resource"].get("enabled", False)
-            or not candidate["instance"].get("enabled", False)
-        ):
-            self._fail(
-                execution_id,
-                OrchestratorError(
-                    f"provider instance {instance_id!r} is no longer eligible",
-                    detail={"error_class": "no_eligible_resource"},
-                ),
-            )
-            return
-
-        attempt_id = self._current_attempt(execution_id)
-        now = utc_now()
-        with self.db.transaction() as conn:
-            conn.execute(
-                "UPDATE executions SET state = 'running', updated_at = ? WHERE id = ?",
-                (now, execution_id),
-            )
-            conn.execute(
-                "UPDATE attempts SET state = 'running' WHERE id = ?", (attempt_id,)
-            )
-        self._append_event(
-            None,
-            execution_id,
-            attempt_id,
-            "execution.running",
-            {"provider_instance_id": instance_id},
-            provider_instance_id=instance_id,
-        )
-
-        prompt = (
+        goal = (
             plan.get("goal")
             or plan.get("request", {}).get("goal")
             or "Run the requested task."
         )
-        model = chosen.get("model")
+        requirements = Requirements.from_dict(plan.get("requirements"), goal)
+        limits = plan.get("limits") or {}
+        hard_ceiling = int(limits.get("hard_ceiling", HARD_CEILING))
+        max_attempts = max(
+            1, min(int(limits.get("max_attempts", DEFAULT_MAX_ATTEMPTS)), hard_ceiling)
+        )
+
+        attempted: set[str] = set()
+        last_error: OrchestratorError | None = None
+        last_instance: str | None = None
+        last_attempt: str | None = None
+
+        for number in range(1, max_attempts + 1):
+            # Re-read live observed state each round: a failed account may now be in
+            # cooldown or disabled, so the next-best eligible instance is chosen.
+            candidates = self.router.ranked_instances(requirements)
+            candidate = next(
+                (item for item in candidates if item["instance"]["id"] not in attempted),
+                None,
+            )
+            if candidate is None:
+                break
+
+            instance_id = candidate["instance"]["id"]
+            attempted.add(instance_id)
+            last_instance = instance_id
+            attempt_id = self._start_attempt(execution_id, number, instance_id)
+            last_attempt = attempt_id
+
+            try:
+                result = self._run_attempt(
+                    execution_id, attempt_id, instance_id, candidate, plan, goal
+                )
+            except (AdapterError, SecretResolutionError) as exc:
+                last_error = exc
+                self._record_attempt_failure(execution_id, attempt_id, instance_id, exc)
+                continue
+            except Exception as exc:  # noqa: BLE001 - unexpected adapter bug is evidence
+                last_error = OrchestratorError(
+                    f"unexpected adapter failure: {exc.__class__.__name__}",
+                    detail={"message": str(exc)},
+                )
+                self._record_attempt_failure(
+                    execution_id, attempt_id, instance_id, last_error
+                )
+                continue
+
+            self._complete(execution_id, attempt_id, instance_id, result)
+            return
+
+        if last_error is None:
+            last_error = OrchestratorError(
+                "no eligible provider instance is available",
+                detail={"error_class": "no_eligible_resource"},
+            )
+        self._finalize_failure(
+            execution_id,
+            last_error,
+            attempt_id=last_attempt,
+            instance_id=last_instance,
+        )
+
+    def _start_attempt(self, execution_id: str, number: int, instance_id: str) -> str:
+        attempt_id = new_id("att")
+        now = utc_now()
+        with self.db.transaction() as conn:
+            conn.execute(
+                "INSERT INTO attempts (id, execution_id, attempt_number, state, started_at) "
+                "VALUES (?, ?, ?, 'running', ?)",
+                (attempt_id, execution_id, number, now),
+            )
+            conn.execute(
+                "UPDATE executions SET state = 'running', provider_instance_id = ?, "
+                "updated_at = ? WHERE id = ?",
+                (instance_id, now, execution_id),
+            )
+            conn.execute(
+                "UPDATE outbox SET state = 'running', attempts = ?, available_at = ?, "
+                "updated_at = ? WHERE execution_id = ?",
+                (number, now, now, execution_id),
+            )
+            self._append_event(
+                conn,
+                execution_id,
+                attempt_id,
+                "attempt.started",
+                {"attempt_number": number, "provider_instance_id": instance_id},
+                provider_instance_id=instance_id,
+            )
+        return attempt_id
+
+    def _run_attempt(
+        self,
+        execution_id: str,
+        attempt_id: str,
+        instance_id: str,
+        candidate: dict[str, Any],
+        plan: dict[str, Any],
+        goal: str,
+    ):
+        chosen = plan.get("chosen") or {}
+        model = candidate["instance"].get("endpoint", {}).get("model")
+        if not model and chosen.get("provider_instance_id") == instance_id:
+            model = chosen.get("model")
         request = AdapterRequest(
-            prompt=prompt,
+            prompt=goal,
             model=model,
             workspace=(plan.get("requirements") or {}).get("workspace"),
             timeout_seconds=self.config.adapter_timeout_seconds,
@@ -318,28 +378,55 @@ class Executor:
                 provider_instance_id=instance_id,
             )
 
-        try:
-            adapter = build_adapter(candidate["resource"], candidate["instance"], self.adapter_factory)
-            result = adapter.execute(request, emit)
-        except SecretResolutionError as exc:
-            self._fail(execution_id, exc, instance_id=instance_id, state="failed")
-            return
-        except AdapterError as exc:
-            self._fail(execution_id, exc, instance_id=instance_id, state="failed")
-            return
-        except Exception as exc:  # noqa: BLE001 - unexpected adapter bug is evidence, not a crash
-            self._fail(
-                execution_id,
-                OrchestratorError(
-                    f"unexpected adapter failure: {exc.__class__.__name__}",
-                    detail={"message": str(exc)},
-                ),
-                instance_id=instance_id,
-                state="failed",
-            )
-            return
+        adapter = build_adapter(
+            candidate["resource"], candidate["instance"], self.adapter_factory
+        )
+        return adapter.execute(request, emit)
 
-        self._complete(execution_id, attempt_id, instance_id, result)
+    def _record_attempt_failure(
+        self,
+        execution_id: str,
+        attempt_id: str,
+        instance_id: str,
+        exc: OrchestratorError,
+    ) -> None:
+        """Persist one failed attempt and apply the account's observed-state policy."""
+        error_class = getattr(exc, "error_class", "internal")
+        detail = getattr(exc, "detail", {}) or {}
+        status, cooldown_until = self.registry.failure_policy(
+            instance_id, error_class, detail
+        )
+        payload = exc.to_dict() if hasattr(exc, "to_dict") else {"message": str(exc)}
+        now = utc_now()
+        with self.db.transaction() as conn:
+            conn.execute(
+                "UPDATE attempts SET state = 'failed', finished_at = ?, error_json = ? "
+                "WHERE id = ?",
+                (now, dumps(payload), attempt_id),
+            )
+            conn.execute(
+                "UPDATE outbox SET last_error = ?, updated_at = ? WHERE execution_id = ?",
+                (str(exc), now, execution_id),
+            )
+            self._append_event(
+                conn,
+                execution_id,
+                attempt_id,
+                "attempt.failed",
+                {
+                    "error_class": error_class,
+                    "message": str(exc),
+                    "observed_status": status,
+                    "cooldown_until": cooldown_until,
+                },
+                provider_instance_id=instance_id,
+            )
+        self.registry.record_health(
+            instance_id,
+            status,
+            error_class=error_class,
+            cooldown_until=cooldown_until,
+        )
 
     def _complete(self, execution_id: str, attempt_id: str, instance_id: str, result) -> None:
         output = result.output if isinstance(result.output, str) else str(result.output)
@@ -359,7 +446,8 @@ class Executor:
                 {"finish_reason": result.finish_reason},
             ),
         ]
-        state = "needs_review" if patterns else "succeeded"
+        failed_checks = [name for name, status, _ in checks if status != "passed"]
+        state = "needs_review" if failed_checks else "succeeded"
         now = utc_now()
         preview, truncated = bound_text(output, min(self.config.max_event_bytes, 4_000))
         result_payload = {
@@ -384,11 +472,11 @@ class Executor:
             conn.execute(
                 """
                 UPDATE attempts
-                SET state = 'succeeded', finished_at = ?, usage_json = ?,
+                SET state = ?, finished_at = ?, usage_json = ?,
                     provider_native_id = ?
                 WHERE id = ?
                 """,
-                (now, dumps(result.usage), result.native_request_id, attempt_id),
+                (state, now, dumps(result.usage), result.native_request_id, attempt_id),
             )
             for check_name, status, evidence in checks:
                 conn.execute(
@@ -398,9 +486,9 @@ class Executor:
                     (new_id("ver"), execution_id, check_name, status, dumps(evidence), now),
                 )
             conn.execute(
-                "UPDATE outbox SET state = 'succeeded', lease_owner = NULL, lease_until = NULL, "
+                "UPDATE outbox SET state = ?, lease_owner = NULL, lease_until = NULL, "
                 "updated_at = ? WHERE execution_id = ?",
-                (now, execution_id),
+                (state, now, execution_id),
             )
             self._append_event(
                 conn,
@@ -440,33 +528,37 @@ class Executor:
                 ),
             )
         self.registry.record_usage(instance_id, result.usage)
+        if state == "succeeded":
+            self.registry.record_success(instance_id)
 
-    def _fail(
+    def _finalize_failure(
         self,
         execution_id: str,
         exc: OrchestratorError,
         *,
+        attempt_id: str | None = None,
         instance_id: str | None = None,
         state: str = "failed",
     ) -> None:
+        """Close a failed execution without re-applying the per-attempt health policy."""
         error_class = getattr(exc, "error_class", "internal")
+        payload = exc.to_dict() if hasattr(exc, "to_dict") else {"message": str(exc)}
         now = utc_now()
-        attempt_id = self._current_attempt(execution_id)
         with self.db.transaction() as conn:
             conn.execute(
                 "UPDATE executions SET state = ?, error_json = ?, updated_at = ? WHERE id = ?",
-                (state, dumps(exc.to_dict() if hasattr(exc, "to_dict") else {"message": str(exc)}),
-                 now, execution_id),
+                (state, dumps(payload), now, execution_id),
             )
+            if attempt_id is not None:
+                conn.execute(
+                    "UPDATE attempts SET state = 'failed', finished_at = ?, error_json = ? "
+                    "WHERE id = ?",
+                    (now, dumps(payload), attempt_id),
+                )
             conn.execute(
-                "UPDATE attempts SET state = 'failed', finished_at = ?, error_json = ? WHERE id = ?",
-                (now, dumps(exc.to_dict() if hasattr(exc, "to_dict") else {"message": str(exc)}),
-                 attempt_id),
-            )
-            conn.execute(
-                "UPDATE outbox SET state = 'failed', last_error = ?, updated_at = ? "
+                "UPDATE outbox SET state = ?, last_error = ?, updated_at = ? "
                 "WHERE execution_id = ?",
-                (str(exc), now, execution_id),
+                (state, str(exc), now, execution_id),
             )
             self._append_event(
                 conn,
@@ -488,11 +580,6 @@ class Executor:
                     dumps({"execution_id": execution_id, "state": state, "error_class": error_class}),
                     now,
                 ),
-            )
-        if instance_id:
-            status = "authentication_required" if error_class == "authentication" else "degraded"
-            self.registry.record_health(
-                instance_id, status, error_class=error_class
             )
 
     # -- helpers ---------------------------------------------------------------

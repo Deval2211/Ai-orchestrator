@@ -6,6 +6,21 @@ adapter_timeout_seconds = 60
 max_event_bytes = 65536
 max_artifact_bytes = 1048576
 
+# Execution bounds and failure policy are configuration, not code constants.
+[limits]
+max_attempts = 3          # global attempts per execution
+hard_ceiling = 5          # absolute cap; max_attempts is clamped to this
+
+[failure_policy]
+cooldown_seconds = [60, 300, 1800]  # 429 without Retry-After: 60s -> 5m -> 30m cap
+jitter_max = 0.2                    # deterministic 0-20% jitter
+quota_disables_account = true       # 402/quota exhaustion disables until a known reset
+
+[routing]
+# deterministic is always available; "julia" falls back to it when Julia is absent.
+ranking_source = "deterministic"
+
+
 [[resources]]
 id = "openai-main"
 type = "llm_api"

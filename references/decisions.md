@@ -1,5 +1,7 @@
 # Decision Log
 
+> **SUPERSEDED 2026-12-11:** Canonical architecture is [`../specs/v2-architecture.md`](../specs/v2-architecture.md). Hermes-centric rows below are historical; see [`../specs/v1-to-v2-decision-map.md`](../specs/v1-to-v2-decision-map.md).
+
 **Convention:** approved requirements come from the user's current project vision. Proposed architecture choices remain subject to approval and verification; they are not presented as user decisions.
 
 ## 1. Approved requirements

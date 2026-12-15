@@ -25,7 +25,7 @@ class Service:
         self.db.initialize()
         self.registry = Registry(self.db, config)
         self.registry.sync_declared()
-        self.router = Router(self.registry)
+        self.router = Router(self.registry, config)
         self.executor = Executor(self.db, self.registry, config, adapter_factory)
 
     @classmethod

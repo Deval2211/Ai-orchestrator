@@ -6,7 +6,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
-from ..redaction import bound_text, redact
+from ..redaction import redact
 
 Emit = Callable[[str, dict[str, Any]], None]
 
@@ -64,11 +64,23 @@ class Adapter(ABC):
 
     def safe_event(self, event_type: str, payload: dict[str, Any], max_bytes: int) -> tuple[str, str]:
         """Redact and bound an event payload for persistence."""
-        from .util import dumps
+        from ..util import dumps
 
         cleaned = redact(payload)
         encoded = dumps(cleaned)
-        if len(encoded.encode("utf-8")) > max_bytes:
-            preview, _ = bound_text(encoded, max_bytes)
-            cleaned = {"truncated": True, "preview": preview}
-        return event_type, dumps(cleaned)
+        if len(encoded.encode("utf-8")) <= max_bytes:
+            return event_type, encoded
+
+        # Wrapping truncates again (JSON escaping), so binary-search the largest
+        # prefix whose wrapped form still fits the byte budget.
+        low, high = 0, len(encoded)
+        best = dumps({"truncated": True, "preview": ""})
+        while low <= high:
+            middle = (low + high) // 2
+            candidate = dumps({"truncated": True, "preview": encoded[:middle]})
+            if len(candidate.encode("utf-8")) <= max_bytes:
+                best = candidate
+                low = middle + 1
+            else:
+                high = middle - 1
+        return event_type, best

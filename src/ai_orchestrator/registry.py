@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import zlib
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from .config import OrchestratorConfig, ProviderInstanceConfig, ResourceConfig
@@ -10,6 +12,14 @@ from .redaction import redact
 from .util import dumps, loads, new_id, utc_now
 
 HEALTHY_STATUSES = {"registered", "healthy", "degraded"}
+
+
+def _jitter(instance_id: str, failures: int, max_ratio: float) -> float:
+    """Deterministic 0..max_ratio jitter, stable per instance/failure count for testability."""
+    if max_ratio <= 0:
+        return 0.0
+    bucket = zlib.crc32(f"{instance_id}:{failures}".encode("utf-8")) % 1000
+    return (bucket / 1000.0) * max_ratio
 
 
 class Registry:
@@ -184,9 +194,9 @@ class Registry:
                 SELECT r.*, i.id AS instance_id, i.enabled AS instance_enabled,
                        i.auth_json, i.environment_json, i.process_json,
                        i.privacy_overrides_json, i.limits_json, i.endpoint_json,
-                       s.status, s.available, s.cooldown_until, s.last_error_class,
-                       s.consecutive_failures, s.last_used_at, s.last_verified_at,
-                       s.catalog_version
+                       s.status, s.available, s.cooldown_until, s.quota_remaining,
+                       s.last_error_class, s.consecutive_failures, s.last_used_at,
+                       s.last_verified_at, s.catalog_version
                 FROM resources r
                 JOIN provider_instances i ON i.resource_id = r.id
                 LEFT JOIN provider_state s ON s.provider_instance_id = i.id
@@ -217,6 +227,7 @@ class Registry:
                             bool(row["available"]) if row["available"] is not None else None
                         ),
                         "cooldown_until": row["cooldown_until"],
+                        "quota_remaining": row["quota_remaining"],
                         "last_error_class": row["last_error_class"],
                         "consecutive_failures": row["consecutive_failures"] or 0,
                         "catalog_version": row["catalog_version"],
@@ -281,6 +292,49 @@ class Registry:
                 ),
             )
 
+    def failure_policy(
+        self, instance_id: str, error_class: str, detail: dict[str, Any] | None = None
+    ) -> tuple[str, str | None]:
+        """Map a provider failure to observed state, without writing it.
+
+        Returns ``(status, cooldown_until)``. ``record_health`` applies the write and
+        increments the consecutive-failure counter; this function reads that counter
+        to choose the next exponential backoff step.
+        """
+        detail = detail or {}
+        with self.db.reader() as conn:
+            row = conn.execute(
+                "SELECT consecutive_failures FROM provider_state WHERE provider_instance_id = ?",
+                (instance_id,),
+            ).fetchone()
+        failures = ((row["consecutive_failures"] if row else 0) or 0) + 1
+        policy = self.config.failure_policy
+
+        if error_class == "quota_exhausted":
+            if not policy.quota_disables_account:
+                return "degraded", None
+            # Not a transient backoff: disable until a verified reset window, if one is known.
+            reset = detail.get("reset_at") or detail.get("quota_reset_at")
+            return "disabled", str(reset) if reset else None
+        if error_class == "authentication":
+            return "authentication_required", None
+        if error_class != "rate_limited":
+            return "degraded", None
+
+        seconds: float | None = None
+        retry_after = detail.get("retry_after")
+        if retry_after is not None:
+            try:
+                seconds = max(0.0, float(retry_after))
+            except (TypeError, ValueError):
+                seconds = None
+        if seconds is None:
+            steps = policy.cooldown_seconds
+            base = steps[min(failures - 1, len(steps) - 1)]
+            seconds = base * (1.0 + _jitter(instance_id, failures, policy.jitter_max))
+        until = datetime.now(timezone.utc) + timedelta(seconds=seconds)
+        return "cooldown", until.isoformat(timespec="milliseconds")
+
     def record_usage(self, instance_id: str, usage: dict[str, Any] | None) -> None:
         now = utc_now()
         quota = None
@@ -297,6 +351,23 @@ class Registry:
                 WHERE provider_instance_id = ?
                 """,
                 (now, quota, instance_id),
+            )
+
+    def record_success(self, instance_id: str) -> None:
+        """A successful attempt clears the account's failure/cooldown state."""
+        with self.db.transaction() as conn:
+            conn.execute(
+                """
+                UPDATE provider_state
+                SET status = 'healthy',
+                    available = 1,
+                    cooldown_until = NULL,
+                    consecutive_failures = 0,
+                    last_error_class = NULL,
+                    last_used_at = ?
+                WHERE provider_instance_id = ?
+                """,
+                (utc_now(), instance_id),
             )
 
     def save_catalog_snapshot(

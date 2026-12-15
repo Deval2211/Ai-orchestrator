@@ -14,6 +14,7 @@ from ..errors import (
     AuthenticationError,
     CapabilityError,
     ProviderUnavailableError,
+    QuotaExhaustedError,
     RateLimitedError,
     TimeoutError,
 )
@@ -114,6 +115,12 @@ class OpenAICompatibleAdapter(Adapter):
 
         if response.status_code in (401, 403):
             raise AuthenticationError(f"provider rejected credentials: HTTP {response.status_code}")
+        if response.status_code == 402:
+            reset = response.headers.get("x-quota-reset") or response.headers.get("retry-after")
+            raise QuotaExhaustedError(
+                "provider quota exhausted: HTTP 402",
+                detail={"reset_at": reset} if reset else {},
+            )
         if response.status_code == 429:
             retry_after = response.headers.get("retry-after")
             raise RateLimitedError(

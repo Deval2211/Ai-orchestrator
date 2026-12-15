@@ -31,6 +31,15 @@ KNOWN_RESOURCE_TYPES = {
 
 DEFAULT_TIMEOUT_SECONDS = 60.0
 
+#: Documented, overridable defaults (v2 §11: defaults are config values, not hidden constants).
+DEFAULT_MAX_ATTEMPTS = 3
+DEFAULT_HARD_CEILING = 5
+DEFAULT_COOLDOWN_SECONDS = (60.0, 300.0, 1800.0)
+DEFAULT_JITTER_MAX = 0.2
+DEFAULT_RANKING_SOURCE = "deterministic"
+KNOWN_RANKING_SOURCES = {"deterministic", "julia"}
+
+
 
 def default_config_path() -> Path:
     configured = os.environ.get("AI_ORCHESTRATOR_CONFIG")
@@ -132,12 +141,39 @@ class ProviderInstanceConfig:
 
 
 @dataclass(frozen=True)
+class LimitsConfig:
+    """Execution attempt bounds shared by planning and dispatch (v2 §6)."""
+
+    max_attempts: int = DEFAULT_MAX_ATTEMPTS
+    hard_ceiling: int = DEFAULT_HARD_CEILING
+
+
+@dataclass(frozen=True)
+class FailurePolicyConfig:
+    """Observed-state policy applied after a failed attempt (v2 §6, §11)."""
+
+    cooldown_seconds: tuple[float, ...] = DEFAULT_COOLDOWN_SECONDS
+    jitter_max: float = DEFAULT_JITTER_MAX
+    quota_disables_account: bool = True
+
+
+@dataclass(frozen=True)
+class RoutingConfig:
+    """Ranking source selection; deterministic is always available (v2 §1.8)."""
+
+    ranking_source: str = DEFAULT_RANKING_SOURCE
+
+
+@dataclass(frozen=True)
 class OrchestratorConfig:
     db_path: Path
     artifact_dir: Path
     max_event_bytes: int = 65_536
     max_artifact_bytes: int = 1_048_576
     adapter_timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS
+    limits: LimitsConfig = field(default_factory=LimitsConfig)
+    failure_policy: FailurePolicyConfig = field(default_factory=FailurePolicyConfig)
+    routing: RoutingConfig = field(default_factory=RoutingConfig)
     resources: tuple[ResourceConfig, ...] = ()
     provider_instances: tuple[ProviderInstanceConfig, ...] = ()
     source_path: Path | None = None
@@ -170,6 +206,52 @@ def _validate_no_raw_secrets(raw: dict, where: str) -> None:
                 )
 
     walk(raw, "")
+
+
+def _parse_limits(raw: dict | None) -> LimitsConfig:
+    section = raw or {}
+    try:
+        max_attempts = int(section.get("max_attempts", DEFAULT_MAX_ATTEMPTS))
+        hard_ceiling = int(section.get("hard_ceiling", DEFAULT_HARD_CEILING))
+    except (TypeError, ValueError) as exc:
+        raise ConfigError(f"invalid [limits] value: {exc}") from exc
+    if max_attempts < 1:
+        raise ConfigError("[limits].max_attempts must be at least 1")
+    if hard_ceiling < max_attempts:
+        raise ConfigError("[limits].hard_ceiling must be greater than or equal to max_attempts")
+    return LimitsConfig(max_attempts=max_attempts, hard_ceiling=hard_ceiling)
+
+
+def _parse_failure_policy(raw: dict | None) -> FailurePolicyConfig:
+    section = raw or {}
+    raw_steps = section.get("cooldown_seconds", list(DEFAULT_COOLDOWN_SECONDS))
+    if not isinstance(raw_steps, list) or not raw_steps:
+        raise ConfigError("[failure_policy].cooldown_seconds must be a non-empty list")
+    try:
+        steps = tuple(float(step) for step in raw_steps)
+        jitter_max = float(section.get("jitter_max", DEFAULT_JITTER_MAX))
+    except (TypeError, ValueError) as exc:
+        raise ConfigError(f"invalid [failure_policy] value: {exc}") from exc
+    if any(step <= 0 for step in steps):
+        raise ConfigError("[failure_policy].cooldown_seconds values must be positive")
+    if not 0.0 <= jitter_max < 1.0:
+        raise ConfigError("[failure_policy].jitter_max must be in [0, 1)")
+    return FailurePolicyConfig(
+        cooldown_seconds=steps,
+        jitter_max=jitter_max,
+        quota_disables_account=_as_bool(section.get("quota_disables_account"), True),
+    )
+
+
+def _parse_routing(raw: dict | None) -> RoutingConfig:
+    section = raw or {}
+    source = str(section.get("ranking_source", DEFAULT_RANKING_SOURCE)).lower()
+    if source not in KNOWN_RANKING_SOURCES:
+        raise ConfigError(
+            f"[routing].ranking_source {source!r} is unsupported; "
+            f"expected one of {sorted(KNOWN_RANKING_SOURCES)}"
+        )
+    return RoutingConfig(ranking_source=source)
 
 
 def load_config(path: str | Path | None = None) -> OrchestratorConfig:
@@ -217,12 +299,19 @@ def load_config(path: str | Path | None = None) -> OrchestratorConfig:
     except (TypeError, ValueError) as exc:
         raise ConfigError(f"invalid numeric orchestrator setting: {exc}") from exc
 
+    limits = _parse_limits(raw.get("limits"))
+    failure_policy = _parse_failure_policy(raw.get("failure_policy"))
+    routing = _parse_routing(raw.get("routing"))
+
     return OrchestratorConfig(
         db_path=db_path,
         artifact_dir=artifact_dir,
         max_event_bytes=max_event_bytes,
         max_artifact_bytes=max_artifact_bytes,
         adapter_timeout_seconds=timeout,
+        limits=limits,
+        failure_policy=failure_policy,
+        routing=routing,
         resources=resources,
         provider_instances=instances,
         source_path=source,

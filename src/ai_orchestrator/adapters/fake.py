@@ -48,12 +48,17 @@ class FakeAdapter(Adapter):
             output = f"{output} sk-{'a' * 32}"
         native_id = self.endpoint.get("native_request_id", "fake-request-1")
         usage = self.endpoint.get("usage") or {"prompt_tokens": 3, "completion_tokens": 5}
+        finish_reason = (
+            None
+            if self.endpoint.get("finish_reason_missing")
+            else str(self.endpoint.get("finish_reason", "stop"))
+        )
         emit("message.completed", {"characters": len(output), "preview": output[:200]})
         return ExecutionResult(
             output=output,
             usage=dict(usage),
             native_request_id=str(native_id),
-            finish_reason="stop",
+            finish_reason=finish_reason,
             metadata={"fake": True},
         )
 

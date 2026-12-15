@@ -40,6 +40,7 @@ def write_config(
     *,
     max_event_bytes: int = 65_536,
     max_artifact_bytes: int = 1_048_576,
+    extra: str = "",
 ) -> Path:
     lines: list[str] = [
         "[orchestrator]",
@@ -68,6 +69,8 @@ def write_config(
             if instance.get(section):
                 emit_table(lines, f"provider_instances.{section}", instance[section])
         lines.append("")
+    if extra:
+        lines.append(extra)
     path.write_text("\n".join(lines), encoding="utf-8")
     return path
 
