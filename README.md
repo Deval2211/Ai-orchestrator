@@ -83,6 +83,25 @@ The recommended initial stack is Python 3.12+, SQLite, native MCP, a small Kanba
 
 ## Running the prototype
 
+One entry point covers environment, database and servers:
+
+```bash
+./run.sh                 # check uv/python, sync .venv, init DB, serve dashboard (+ agent API if a token is set)
+./run.sh setup           # environment only
+./run.sh init            # environment + starter config + database
+./run.sh dashboard       # http://127.0.0.1:8765/
+./run.sh agent           # /v1 API on 127.0.0.1:8766 (needs AI_ORCHESTRATOR_AGENT_TOKEN)
+./run.sh cli smoke --goal "Summarize this public README in three bullets."
+./run.sh test            # pytest inside .venv
+```
+
+`run.sh` requires `uv` and Python 3.12+, creates `.venv` when missing and installs
+into it. It reads `AI_ORCHESTRATOR_CONFIG` (default
+`~/.config/ai-orchestrator/config.toml`) and writes an offline starter config with
+the `fake` adapter when that file does not exist yet; edit it to add real providers.
+
+The equivalent manual steps:
+
 ```bash
 uv sync --extra dev                       # Python 3.12+, SQLite, MCP SDK, httpx, FastAPI
 cp examples/config.groq.toml ~/.config/ai-orchestrator/config.toml
