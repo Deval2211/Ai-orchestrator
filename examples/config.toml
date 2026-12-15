@@ -10,6 +10,7 @@ max_artifact_bytes = 1048576
 [limits]
 max_attempts = 3          # global attempts per execution
 hard_ceiling = 5          # absolute cap; max_attempts is clamped to this
+slot_reclaim_seconds = 900  # reclaim a crashed worker's concurrency slot after 15m
 
 [failure_policy]
 cooldown_seconds = [60, 300, 1800]  # 429 without Retry-After: 60s -> 5m -> 30m cap
@@ -19,6 +20,26 @@ quota_disables_account = true       # 402/quota exhaustion disables until a know
 [routing]
 # deterministic is always available; "julia" falls back to it when Julia is absent.
 ranking_source = "deterministic"
+
+# Optional surfaces are off (or loopback-only) by default.
+[features]
+system_one_ranker = false      # optional Julia 1.5 ranker; deterministic remains the fallback
+discussion_table = true
+web_dashboard = true
+browser_resources = false      # requires Playwright and a visible/manual login profile
+tunnel = false                 # remote agent API stays off until a tunnel command is set
+
+[web]
+host = "127.0.0.1"
+port = 8765
+
+[tunnel]
+# The agent API (127.0.0.1:8766) is only exposed through this reverse tunnel.
+enabled = false
+agent_port = 8766
+restart_delay = 1.0
+max_delay = 30.0
+command = ["ssh", "-N", "-R", "8766:127.0.0.1:8766", "agent-host"]
 
 
 [[resources]]
@@ -63,3 +84,49 @@ temperature = 0
 
 [provider_instances.limits]
 concurrency = 1
+
+# ---------------------------------------------------------------------------
+# Local CLI agent (OpenCode, Kiro, Pi, ...). Uncomment to register one.
+# The CLI is invoked with the prompt on stdin; it is never given a shell string.
+# ---------------------------------------------------------------------------
+# [[resources]]
+# id = "opencode-local"
+# type = "cli_agent"
+# adapter = "cli_subprocess"
+# enabled = true
+#
+# [resources.capabilities]
+# domains = ["code"]
+# strength_tier = 4
+#
+# [resources.capabilities.features]
+# streaming = false
+# workspace = true
+#
+# [resources.privacy]
+# confidentiality = "suitable"
+#
+# [resources.selection]
+# strength_tier = 4
+# cost_tier = "local"
+#
+# [[provider_instances]]
+# id = "opencode-local:default"
+# resource_id = "opencode-local"
+# enabled = true
+#
+# [provider_instances.auth]
+# method = "none"
+# secret_refs = []
+#
+# [provider_instances.process]
+# command = "opencode"
+# args = ["run", "--auto"]
+# input_mode = "stdin"          # stdin | arg | auto
+# timeout_seconds = 600
+# health_args = ["--version"]
+# success_exit_codes = [0]
+#
+# [provider_instances.limits]
+# concurrency = 1
+

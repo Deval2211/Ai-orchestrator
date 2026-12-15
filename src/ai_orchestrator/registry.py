@@ -166,6 +166,7 @@ class Registry:
                 "quota_remaining": state["quota_remaining"] if state else None,
                 "last_error_class": state["last_error_class"] if state else None,
                 "consecutive_failures": state["consecutive_failures"] if state else 0,
+                "active_executions": state["active_executions"] if state else 0,
                 "last_used_at": state["last_used_at"] if state else None,
                 "last_verified_at": state["last_verified_at"] if state else None,
                 "catalog_version": state["catalog_version"] if state else None,
@@ -196,7 +197,7 @@ class Registry:
                        i.privacy_overrides_json, i.limits_json, i.endpoint_json,
                        s.status, s.available, s.cooldown_until, s.quota_remaining,
                        s.last_error_class, s.consecutive_failures, s.last_used_at,
-                       s.last_verified_at, s.catalog_version
+                       s.last_verified_at, s.active_executions, s.catalog_version
                 FROM resources r
                 JOIN provider_instances i ON i.resource_id = r.id
                 LEFT JOIN provider_state s ON s.provider_instance_id = i.id
@@ -230,6 +231,7 @@ class Registry:
                         "quota_remaining": row["quota_remaining"],
                         "last_error_class": row["last_error_class"],
                         "consecutive_failures": row["consecutive_failures"] or 0,
+                        "active_executions": row["active_executions"] or 0,
                         "catalog_version": row["catalog_version"],
                     },
                 }
@@ -369,6 +371,122 @@ class Registry:
                 """,
                 (utc_now(), instance_id),
             )
+
+    # -- concurrency slots -----------------------------------------------------
+
+    def concurrency_limit(self, instance_id: str) -> int:
+        """Per-instance concurrency; unknown is treated as one, never unlimited."""
+        instance = self.config.instance(instance_id)
+        raw = (instance.limits or {}).get("concurrency", 1) if instance else 1
+        try:
+            limit = int(raw)
+        except (TypeError, ValueError):
+            return 1
+        return max(1, limit)
+
+    def reserve_slot(self, execution_id: str, instance_id: str) -> bool:
+        """Atomically reserve one concurrency slot; never blocks the worker."""
+        with self.db.transaction() as conn:
+            existing = conn.execute(
+                "SELECT released_at FROM execution_slots WHERE execution_id = ?",
+                (execution_id,),
+            ).fetchone()
+            if existing is not None and existing["released_at"] is None:
+                return True
+            limit = self.concurrency_limit(instance_id)
+            active = conn.execute(
+                "SELECT COUNT(*) AS n FROM execution_slots "
+                "WHERE provider_instance_id = ? AND released_at IS NULL",
+                (instance_id,),
+            ).fetchone()["n"]
+            if active >= limit:
+                return False
+            now = utc_now()
+            conn.execute(
+                """
+                INSERT INTO execution_slots
+                    (execution_id, provider_instance_id, acquired_at, released_at)
+                VALUES (?, ?, ?, NULL)
+                ON CONFLICT(execution_id) DO UPDATE SET
+                    provider_instance_id = excluded.provider_instance_id,
+                    acquired_at = excluded.acquired_at,
+                    released_at = NULL
+                """,
+                (execution_id, instance_id, now),
+            )
+            conn.execute(
+                "UPDATE provider_state SET active_executions = ? "
+                "WHERE provider_instance_id = ?",
+                (active + 1, instance_id),
+            )
+            return True
+
+    def release_slot(self, execution_id: str) -> None:
+        with self.db.transaction() as conn:
+            row = conn.execute(
+                "SELECT provider_instance_id, released_at FROM execution_slots "
+                "WHERE execution_id = ?",
+                (execution_id,),
+            ).fetchone()
+            if row is None or row["released_at"] is not None:
+                return
+            instance_id = row["provider_instance_id"]
+            conn.execute(
+                "UPDATE execution_slots SET released_at = ? WHERE execution_id = ?",
+                (utc_now(), execution_id),
+            )
+            active = conn.execute(
+                "SELECT COUNT(*) AS n FROM execution_slots "
+                "WHERE provider_instance_id = ? AND released_at IS NULL",
+                (instance_id,),
+            ).fetchone()["n"]
+            conn.execute(
+                "UPDATE provider_state SET active_executions = ? "
+                "WHERE provider_instance_id = ?",
+                (active, instance_id),
+            )
+
+    def reclaim_slots(self, older_than_seconds: float | None = None) -> int:
+        """Release slots held by terminal executions or past the stale timeout."""
+        timeout = (
+            self.config.limits.slot_reclaim_seconds
+            if older_than_seconds is None
+            else older_than_seconds
+        )
+        cutoff = (
+            datetime.now(timezone.utc) - timedelta(seconds=timeout)
+        ).isoformat(timespec="milliseconds")
+        terminal_states = {"succeeded", "failed", "cancelled", "needs_review"}
+        reclaimed: list[str] = []
+        with self.db.transaction() as conn:
+            rows = conn.execute(
+                """
+                SELECT s.execution_id, s.provider_instance_id, s.acquired_at, e.state
+                FROM execution_slots s
+                LEFT JOIN executions e ON e.id = s.execution_id
+                WHERE s.released_at IS NULL
+                """
+            ).fetchall()
+            for row in rows:
+                if row["state"] in terminal_states or str(row["acquired_at"]) < cutoff:
+                    conn.execute(
+                        "UPDATE execution_slots SET released_at = ? WHERE execution_id = ?",
+                        (utc_now(), row["execution_id"]),
+                    )
+                    reclaimed.append(row["provider_instance_id"])
+            for instance_id in set(reclaimed):
+                active = conn.execute(
+                    "SELECT COUNT(*) AS n FROM execution_slots "
+                    "WHERE provider_instance_id = ? AND released_at IS NULL",
+                    (instance_id,),
+                ).fetchone()["n"]
+                conn.execute(
+                    "UPDATE provider_state SET active_executions = ? "
+                    "WHERE provider_instance_id = ?",
+                    (active, instance_id),
+                )
+        return len(reclaimed)
+
 
     def save_catalog_snapshot(
         self,

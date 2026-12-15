@@ -239,6 +239,12 @@ class Router:
         quota = state.get("quota_remaining")
         if quota is not None and quota <= 0:
             reasons.append("provider instance quota is exhausted")
+        try:
+            concurrency_limit = int((instance.get("limits") or {}).get("concurrency", 1))
+        except (TypeError, ValueError):
+            concurrency_limit = 1
+        if int(state.get("active_executions") or 0) >= max(1, concurrency_limit):
+            reasons.append("provider instance is at its concurrency limit")
 
         if requirements.confidentiality == "confidential":
             classification = str(privacy.get("confidentiality", "unknown")).lower()

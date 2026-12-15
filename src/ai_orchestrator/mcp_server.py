@@ -102,6 +102,170 @@ def build_server(service: Service) -> MCPServer:
         except Exception as exc:  # noqa: BLE001
             return _error(exc)
 
+    @server.tool(
+        description=(
+            "Read normalized events for one execution after a sequence number. Use this "
+            "to resume a stream without duplicating events."
+        )
+    )
+    def get_events(
+        execution_id: str, since_seq: int = 0, limit: int = 200
+    ) -> dict[str, Any]:
+        try:
+            return {
+                "ok": True,
+                "events": service.get_events(execution_id, since_seq=since_seq, limit=limit),
+            }
+        except Exception as exc:  # noqa: BLE001
+            return _error(exc)
+
+    @server.tool(
+        description="Show an execution together with its child executions."
+    )
+    def get_execution_tree(execution_id: str) -> dict[str, Any]:
+        try:
+            return {"ok": True, "tree": service.get_execution_tree(execution_id)}
+        except Exception as exc:  # noqa: BLE001
+            return _error(exc)
+
+    @server.tool(
+        description=(
+            "Cancel a queued or running execution. Terminal executions are returned "
+            "unchanged, so the call is safe to repeat."
+        )
+    )
+    def cancel_execution(execution_id: str) -> dict[str, Any]:
+        try:
+            return {"ok": True, "execution": service.cancel_execution(execution_id)}
+        except Exception as exc:  # noqa: BLE001
+            return _error(exc)
+
+    @server.tool(
+        description=(
+            "Record one approval decision for a plan, part, phase or execution. "
+            "Repeating the idempotency key with identical input returns the same record."
+        )
+    )
+    def record_approval(
+        scope_type: str,
+        scope_id: str,
+        actor: str,
+        decision: str,
+        idempotency_key: str | None = None,
+        reasons: list[Any] | None = None,
+        evidence: dict[str, Any] | None = None,
+        expires_at: str | None = None,
+    ) -> dict[str, Any]:
+        try:
+            approval = service.create_approval(
+                scope_type=scope_type,
+                scope_id=scope_id,
+                actor=actor,
+                decision=decision,
+                idempotency_key=idempotency_key,
+                reasons=reasons,
+                evidence=evidence,
+                expires_at=expires_at,
+            )
+            return {"ok": True, "approval": approval}
+        except Exception as exc:  # noqa: BLE001
+            return _error(exc)
+
+    @server.tool(
+        description="List approval records, optionally filtered by scope."
+    )
+    def list_approvals(
+        scope_type: str | None = None, scope_id: str | None = None, limit: int = 50
+    ) -> dict[str, Any]:
+        try:
+            return {
+                "ok": True,
+                "approvals": service.list_approvals(
+                    scope_type=scope_type, scope_id=scope_id, limit=limit
+                ),
+            }
+        except Exception as exc:  # noqa: BLE001
+            return _error(exc)
+
+    @server.tool(
+        description=(
+            "Create a discussion table: parallel seats take positions on a topic and a "
+            "chair synthesizes claims, dissent and evidence."
+        )
+    )
+    def create_discussion(
+        topic: str,
+        seats: list[dict[str, Any]] | None = None,
+        phase: str | None = None,
+        chair_agent_spec_id: str | None = None,
+    ) -> dict[str, Any]:
+        try:
+            discussion = service.create_discussion(
+                topic,
+                seats=seats,
+                phase=phase,
+                chair_agent_spec_id=chair_agent_spec_id,
+            )
+            return {"ok": True, "discussion": discussion}
+        except Exception as exc:  # noqa: BLE001
+            return _error(exc)
+
+    @server.tool(description="Run one round of an existing discussion table.")
+    def run_discussion(discussion_id: str) -> dict[str, Any]:
+        try:
+            return {"ok": True, "discussion": service.run_discussion(discussion_id)}
+        except Exception as exc:  # noqa: BLE001
+            return _error(exc)
+
+    @server.tool(
+        description="Show a discussion with its seats, messages and chair proposal."
+    )
+    def get_discussion(discussion_id: str) -> dict[str, Any]:
+        try:
+            return {"ok": True, "discussion": service.get_discussion(discussion_id)}
+        except Exception as exc:  # noqa: BLE001
+            return _error(exc)
+
+    @server.tool(description="List agent specs (name, role, version, selector, tools).")
+    def list_agent_specs() -> dict[str, Any]:
+        try:
+            return {"ok": True, "agent_specs": service.list_agent_specs()}
+        except Exception as exc:  # noqa: BLE001
+            return _error(exc)
+
+    @server.tool(
+        description=(
+            "Create or version an agent spec. Updating a name writes a new immutable "
+            "version and moves the head pointer."
+        )
+    )
+    def create_agent_spec(
+        name: str,
+        role: str,
+        instructions: str = "",
+        template: str | None = None,
+        resource_selector: dict[str, Any] | None = None,
+        tools: list[Any] | None = None,
+        permissions: dict[str, Any] | None = None,
+        budget: dict[str, Any] | None = None,
+        privacy_class: str = "public",
+    ) -> dict[str, Any]:
+        try:
+            spec = service.create_agent_spec(
+                name=name,
+                role=role,
+                instructions=instructions,
+                template=template,
+                resource_selector=resource_selector,
+                tools=tools,
+                permissions=permissions,
+                budget=budget,
+                privacy_class=privacy_class,
+            )
+            return {"ok": True, "agent_spec": spec}
+        except Exception as exc:  # noqa: BLE001
+            return _error(exc)
+
     return server
 
 

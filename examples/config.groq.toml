@@ -8,6 +8,7 @@ max_artifact_bytes = 1048576
 [limits]
 max_attempts = 3
 hard_ceiling = 5
+slot_reclaim_seconds = 900
 
 [failure_policy]
 cooldown_seconds = [60, 300, 1800]

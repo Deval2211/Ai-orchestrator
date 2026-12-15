@@ -1,6 +1,12 @@
-# Phase 2: Intelligence
+# Phase 2: Intelligence (SUPERSEDED)
 
-**Status:** planned; implementation not started
+> **Superseded by v2.** This v1 phase plan is history only. The current sequence is in
+> [`specs/v2-architecture.md`](../specs/v2-architecture.md) §10, and the goal mapping is in
+> [`specs/v1-to-v2-decision-map.md`](../specs/v1-to-v2-decision-map.md): the Julia decision model is an
+> optional ranker, with the deterministic ranker always available and no confidence-threshold promotion
+> gate. Do not implement from this document.
+
+**Status:** superseded; kept for history
 
 ## Goal
 

@@ -7,6 +7,7 @@ keys return the stored execution instead of dispatching again.
 from __future__ import annotations
 
 import sqlite3
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -55,9 +56,16 @@ class Executor:
         plan_id: str,
         idempotency_key: str,
         approval_evidence: dict | None = None,
+        parent_execution_id: str | None = None,
     ) -> dict[str, Any]:
         plan = self._load_plan(plan_id)
-        digest = request_hash({"plan_id": plan_id, "approval": approval_evidence or {}})
+        digest = request_hash(
+            {
+                "plan_id": plan_id,
+                "approval": approval_evidence or {},
+                "parent_execution_id": parent_execution_id,
+            }
+        )
 
         existing_id: str | None = None
         with self.db.transaction() as conn:
@@ -78,7 +86,10 @@ class Executor:
                         "plan requires explicit approval evidence before execution",
                         detail={"plan_id": plan_id, "reasons": plan["approval_reasons"]},
                     )
-                execution_id = self._create_intent(conn, plan, idempotency_key, digest)
+                self._verify_approval_evidence(plan_id, approval_evidence)
+                execution_id = self._create_intent(
+                    conn, plan, idempotency_key, digest, parent_execution_id
+                )
 
         if existing_id is not None:
             return self.get_execution(existing_id)
@@ -125,6 +136,9 @@ class Executor:
                 "state": execution["state"],
                 "provider_instance_id": execution["provider_instance_id"],
                 "workspace": execution["workspace"],
+                "agent_spec_id": execution["agent_spec_id"],
+                "parent_execution_id": execution["parent_execution_id"],
+                "root_execution_id": execution["root_execution_id"],
                 "result": redact(result) if result is not None else None,
                 "error": loads(execution["error_json"], None),
                 "created_at": execution["created_at"],
@@ -189,11 +203,99 @@ class Executor:
     def list_executions(self, limit: int = 20) -> list[dict[str, Any]]:
         with self.db.reader() as conn:
             rows = conn.execute(
-                "SELECT id, plan_id, state, provider_instance_id, created_at, updated_at "
+                "SELECT id, plan_id, state, provider_instance_id, agent_spec_id, "
+                "parent_execution_id, root_execution_id, created_at, updated_at "
                 "FROM executions ORDER BY created_at DESC LIMIT ?",
                 (max(1, min(limit, 100)),),
             ).fetchall()
         return [dict(row) for row in rows]
+
+    def get_events(
+        self, execution_id: str, since_seq: int = 0, limit: int = 500
+    ) -> list[dict[str, Any]]:
+        with self.db.reader() as conn:
+            exists = conn.execute(
+                "SELECT 1 FROM executions WHERE id = ?", (execution_id,)
+            ).fetchone()
+            if exists is None:
+                raise NotFoundError(f"execution {execution_id!r} not found")
+            rows = conn.execute(
+                "SELECT id, seq, ts, type, provider_instance_id, payload_json, attempt_id "
+                "FROM events WHERE execution_id = ? AND seq > ? ORDER BY seq LIMIT ?",
+                (execution_id, max(0, since_seq), max(1, min(limit, 1000))),
+            ).fetchall()
+        return [
+            {
+                "id": row["id"],
+                "seq": row["seq"],
+                "ts": row["ts"],
+                "type": row["type"],
+                "attempt_id": row["attempt_id"],
+                "provider_instance_id": row["provider_instance_id"],
+                "payload": loads(row["payload_json"], {}),
+            }
+            for row in rows
+        ]
+
+    def get_execution_tree(self, execution_id: str) -> dict[str, Any]:
+        root = self.get_execution(execution_id)
+        with self.db.reader() as conn:
+            rows = conn.execute(
+                "SELECT id FROM executions WHERE parent_execution_id = ? ORDER BY created_at",
+                (execution_id,),
+            ).fetchall()
+        return {
+            "execution": root["execution"],
+            "children": [self.get_execution(row["id"])["execution"] for row in rows],
+        }
+
+    def cancel_execution(self, execution_id: str) -> dict[str, Any]:
+        with self.db.reader() as conn:
+            row = conn.execute(
+                "SELECT state FROM executions WHERE id = ?", (execution_id,)
+            ).fetchone()
+        if row is None:
+            raise NotFoundError(f"execution {execution_id!r} not found")
+        if row["state"] in TERMINAL_STATES:
+            return self.get_execution(execution_id)
+
+        now = utc_now()
+        with self.db.transaction() as conn:
+            conn.execute(
+                "UPDATE executions SET state = 'cancelled', updated_at = ? WHERE id = ?",
+                (now, execution_id),
+            )
+            conn.execute(
+                "UPDATE attempts SET state = 'cancelled', finished_at = ? "
+                "WHERE execution_id = ? AND state IN ('starting', 'running')",
+                (now, execution_id),
+            )
+            conn.execute(
+                "UPDATE outbox SET state = 'cancelled', updated_at = ? WHERE execution_id = ?",
+                (now, execution_id),
+            )
+            self._append_event(
+                conn,
+                execution_id,
+                None,
+                "execution.cancelled",
+                {"state": "cancelled"},
+            )
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO receipts
+                (idempotency_key, operation, request_hash, response_json, created_at)
+                VALUES (?, 'execute', ?, ?, ?)
+                """,
+                (
+                    self._execution_key(conn, execution_id),
+                    self._execution_hash(conn, execution_id),
+                    dumps({"execution_id": execution_id, "state": "cancelled"}),
+                    now,
+                ),
+            )
+        self.registry.release_slot(execution_id)
+        return self.get_execution(execution_id)
 
     # -- intent ----------------------------------------------------------------
 
@@ -205,22 +307,81 @@ class Executor:
         plan = loads(row["plan_json"], {})
         plan["approval_required"] = bool(row["approval_required"])
         plan["approval_reasons"] = plan.get("approval_reasons") or []
+        if row["agent_spec_id"]:
+            plan["agent_spec_id"] = row["agent_spec_id"]
         return plan
 
+    def _verify_approval_evidence(
+        self, plan_id: str, evidence: dict | None
+    ) -> None:
+        """When evidence references a durable approval, enforce its scope and expiry."""
+        if not isinstance(evidence, dict):
+            return
+        approval_id = evidence.get("approval_id")
+        if not approval_id:
+            return
+        with self.db.reader() as conn:
+            row = conn.execute(
+                "SELECT * FROM approvals WHERE id = ?", (str(approval_id),)
+            ).fetchone()
+        if row is None:
+            raise ApprovalRequiredError(
+                "approval record not found", detail={"approval_id": approval_id}
+            )
+        if row["scope_type"] != "plan" or row["scope_id"] != plan_id:
+            raise ApprovalRequiredError(
+                "approval does not cover this plan",
+                detail={"approval_id": approval_id, "scope_type": row["scope_type"]},
+            )
+        if row["decision"] != "approved":
+            raise ApprovalRequiredError(
+                "approval was not granted", detail={"approval_id": approval_id}
+            )
+        expires_at = row["expires_at"]
+        if expires_at:
+            try:
+                until = datetime.fromisoformat(str(expires_at).replace("Z", "+00:00"))
+            except ValueError as exc:
+                raise ApprovalRequiredError(
+                    "approval has an invalid expiry", detail={"approval_id": approval_id}
+                ) from exc
+            if until.tzinfo is None:
+                until = until.replace(tzinfo=timezone.utc)
+            if until <= datetime.now(timezone.utc):
+                raise ApprovalRequiredError(
+                    "approval has expired", detail={"approval_id": approval_id}
+                )
+
     def _create_intent(
-        self, conn: sqlite3.Connection, plan: dict[str, Any], idempotency_key: str, digest: str
+        self,
+        conn: sqlite3.Connection,
+        plan: dict[str, Any],
+        idempotency_key: str,
+        digest: str,
+        parent_execution_id: str | None = None,
     ) -> str:
         execution_id = new_id("exec")
         now = utc_now()
         chosen = plan.get("chosen") or {}
         instance_id = chosen.get("provider_instance_id")
+        agent_spec_id = plan.get("agent_spec_id")
+        root_execution_id = execution_id
+        if parent_execution_id:
+            parent = conn.execute(
+                "SELECT COALESCE(root_execution_id, id) AS root FROM executions WHERE id = ?",
+                (parent_execution_id,),
+            ).fetchone()
+            if parent is None:
+                raise NotFoundError(f"parent execution {parent_execution_id!r} not found")
+            root_execution_id = parent["root"]
         try:
             conn.execute(
                 """
                 INSERT INTO executions (
                     id, plan_id, idempotency_key, request_hash, state,
-                    provider_instance_id, workspace, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?)
+                    provider_instance_id, workspace, agent_spec_id,
+                    parent_execution_id, root_execution_id, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     execution_id,
@@ -229,6 +390,9 @@ class Executor:
                     digest,
                     instance_id,
                     (plan.get("requirements") or {}).get("workspace"),
+                    agent_spec_id,
+                    parent_execution_id,
+                    root_execution_id,
                     now,
                     now,
                 ),
@@ -269,6 +433,8 @@ class Executor:
         last_instance: str | None = None
         last_attempt: str | None = None
 
+        self.registry.reclaim_slots()
+
         for number in range(1, max_attempts + 1):
             # Re-read live observed state each round: a failed account may now be in
             # cooldown or disabled, so the next-best eligible instance is chosen.
@@ -282,30 +448,47 @@ class Executor:
 
             instance_id = candidate["instance"]["id"]
             attempted.add(instance_id)
-            last_instance = instance_id
-            attempt_id = self._start_attempt(execution_id, number, instance_id)
-            last_attempt = attempt_id
+            if not self.registry.reserve_slot(execution_id, instance_id):
+                self._append_event(
+                    None,
+                    execution_id,
+                    None,
+                    "attempt.skipped",
+                    {
+                        "provider_instance_id": instance_id,
+                        "reason": "concurrency_limit",
+                    },
+                    provider_instance_id=instance_id,
+                )
+                continue
 
             try:
-                result = self._run_attempt(
-                    execution_id, attempt_id, instance_id, candidate, plan, goal
-                )
-            except (AdapterError, SecretResolutionError) as exc:
-                last_error = exc
-                self._record_attempt_failure(execution_id, attempt_id, instance_id, exc)
-                continue
-            except Exception as exc:  # noqa: BLE001 - unexpected adapter bug is evidence
-                last_error = OrchestratorError(
-                    f"unexpected adapter failure: {exc.__class__.__name__}",
-                    detail={"message": str(exc)},
-                )
-                self._record_attempt_failure(
-                    execution_id, attempt_id, instance_id, last_error
-                )
-                continue
+                attempt_id = self._start_attempt(execution_id, number, instance_id)
+                last_attempt = attempt_id
+                last_instance = instance_id
 
-            self._complete(execution_id, attempt_id, instance_id, result)
-            return
+                try:
+                    result = self._run_attempt(
+                        execution_id, attempt_id, instance_id, candidate, plan, goal
+                    )
+                except (AdapterError, SecretResolutionError) as exc:
+                    last_error = exc
+                    self._record_attempt_failure(execution_id, attempt_id, instance_id, exc)
+                    continue
+                except Exception as exc:  # noqa: BLE001 - unexpected adapter bug is evidence
+                    last_error = OrchestratorError(
+                        f"unexpected adapter failure: {exc.__class__.__name__}",
+                        detail={"message": str(exc)},
+                    )
+                    self._record_attempt_failure(
+                        execution_id, attempt_id, instance_id, last_error
+                    )
+                    continue
+
+                self._complete(execution_id, attempt_id, instance_id, result)
+                return
+            finally:
+                self.registry.release_slot(execution_id)
 
         if last_error is None:
             last_error = OrchestratorError(

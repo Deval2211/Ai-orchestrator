@@ -6,6 +6,8 @@ from typing import Any, Callable
 
 from ..errors import CapabilityError
 from .base import Adapter
+from .browser import BrowserAdapter
+from .cli_subprocess import CLIAdapter
 from .fake import FakeAdapter
 from .openai_compatible import OpenAICompatibleAdapter
 
@@ -13,6 +15,8 @@ AdapterFactory = Callable[[dict[str, Any], dict[str, Any]], Adapter]
 
 _REGISTRY: dict[str, type[Adapter]] = {
     "openai_compatible": OpenAICompatibleAdapter,
+    "cli_subprocess": CLIAdapter,
+    "browser": BrowserAdapter,
     "fake": FakeAdapter,
 }
 

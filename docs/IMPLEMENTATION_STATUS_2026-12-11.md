@@ -3,8 +3,35 @@
 **Purpose:** handoff for the next implementing model. Read this before editing code.
 **Canonical architecture:** [`../specs/v2-architecture.md`](../specs/v2-architecture.md)
 **Old→new mapping:** [`../specs/v1-to-v2-decision-map.md`](../specs/v1-to-v2-decision-map.md)
-**Current verification:** `uv run pytest -q` → **56 passed** (2026-12-15, after Step 2 + item 9).
+**Current verification:** `uv run pytest -q` → **140 passed** (2026-12-15, after Steps 3–5).
 **Step 2 (Phase 1 defect fixes): COMPLETE as of 2026-12-15.** See the update note below.
+**Step 3 (app spine): COMPLETE as of 2026-12-15.** See §0b.
+
+## 0b. Update — 2026-12-15 (Step 3 + Step 4/5 scaffolding)
+
+`migrations/0002_app_spine.sql` and `0003_discussions.sql` add the durable spine:
+
+- **AgentSpecs** are immutable version rows (`agent_specs`) with one head per name
+  (`agent_spec_heads`). `update_agent_spec` writes a new version and moves the head; `disable_agent_spec`
+  only flips the head flag, so history and execution lineage survive. Executions store the exact
+  `agent_spec_id` they used.
+- **Approvals** are one idempotent record (`approvals`) scoped to `plan|part|phase|execution` with actor,
+  decision, reasons/evidence, expiry and an idempotency key + request hash. Same key + same input returns
+  the same record; a different input is a `ConflictError`. `execute_task(approval_evidence={"approval_id"})`
+  enforces scope, decision and expiry.
+- **Lineage:** `executions.parent_execution_id` / `root_execution_id`, `get_execution_tree`.
+- **Slot reservation:** `execution_slots` enforces per-instance `limits.concurrency` (default 1, never
+  unlimited) without blocking; a full instance is ineligible in ranking; `reclaim_slots` frees slots held
+  by terminal executions or past `[limits].slot_reclaim_seconds`.
+- **Resumable events:** `get_events(execution_id, since_seq, limit)` returns strictly increasing `seq`
+  values for SSE and MCP clients.
+
+Surfaces added on top: `discussion.py` + `0003_discussions.sql`, `webapp.py` (FastAPI dashboard with SSE),
+`agent_server.py` (bearer-authenticated `/v1` API), `tunnel.py` (reverse-SSH supervisor),
+`adapters/cli_subprocess.py`, `adapters/browser.py` (honest scaffold). `[features]`, `[web]` and
+`[tunnel]` are now validated config sections. CLI and MCP expose agents, approvals, discussions, events,
+tree, cancel and the two servers. `docs/V2_BUILD_CONTRACT.md` records the integration contract.
+
 
 ## 0. Update — 2026-12-15 (Step 2 complete)
 
@@ -120,14 +147,26 @@ Kept as the checklist that was executed; see §0 for evidence.
    **DONE 2026-12-15:** `[limits]`, `[failure_policy]`, `[routing]` parsed/validated in `config.py`,
    snapshotted into the plan; overrides covered by tests (56 passed).
 
-## 5. Later steps (not started)
+## 5. Later steps
 
-- SQLite additions: `agent_specs`, `approvals`, parent/child executions, slot reservation.
-- FastAPI + SSE + HTMX/Alpine dashboard and one fake-seat discussion-table run.
-- Julia 1.5 MCQ adapter (**optional ranker only**; the app must be fully functional without it).
-- OpenCode/ACP adapter, two-account isolation proof, handoff bundles, worktree merge queue.
-- Reverse-SSH tunnel supervisor and `--role agent` HTTP/SSE transport.
-- Browser adapter (Playwright persistent profiles, visible manual-auth mode).
+**Step 3 (app spine) COMPLETE 2026-12-15**; Steps 4–5 landed as scaffolding the same day.
+
+- [x] SQLite additions: `agent_specs` + `agent_spec_heads`, `approvals`, parent/child executions
+  (`parent_execution_id`, `root_execution_id`), `execution_slots` slot reservation, resumable
+  `get_events(execution_id, since_seq)` (`migrations/0002_app_spine.sql`).
+- [x] FastAPI + SSE web dashboard (`webapp.py`) and a fake-seat discussion table (`discussion.py`,
+  `migrations/0003_discussions.sql`).
+- [x] Remote agent API (`agent_server.py`, bearer token from an env var) and reverse-tunnel
+  supervisor (`tunnel.py`).
+- [x] CLI subprocess adapter (`adapters/cli_subprocess.py`) and an honest browser adapter scaffold
+  (`adapters/browser.py`, refuses rather than faking success).
+- [x] CLI + MCP surfaces extended (agents, approvals, discussions, events, tree, cancel, dashboard,
+  agent-server).
+- [ ] Real CLI wave (OpenCode first, then Kiro/Pi) and two-account isolation proof.
+- [ ] Julia 1.5 MCQ adapter (**optional ranker only**; the app is fully functional without it).
+- [ ] Handoff bundles, worktree merge queue.
+- [ ] Browser automation body (Playwright persistent profiles, visible manual-auth mode).
+
 
 ## 6. Evidence caveats
 

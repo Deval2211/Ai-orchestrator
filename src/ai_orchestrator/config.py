@@ -146,6 +146,7 @@ class LimitsConfig:
 
     max_attempts: int = DEFAULT_MAX_ATTEMPTS
     hard_ceiling: int = DEFAULT_HARD_CEILING
+    slot_reclaim_seconds: float = 900.0
 
 
 @dataclass(frozen=True)
@@ -165,6 +166,32 @@ class RoutingConfig:
 
 
 @dataclass(frozen=True)
+class FeaturesConfig:
+    """Optional product surfaces; defaults keep the zero-install path complete."""
+
+    system_one_ranker: bool = False
+    discussion_table: bool = True
+    web_dashboard: bool = True
+    browser_resources: bool = False
+    tunnel: bool = False
+
+
+@dataclass(frozen=True)
+class WebConfig:
+    host: str = "127.0.0.1"
+    port: int = 8765
+
+
+@dataclass(frozen=True)
+class TunnelConfig:
+    enabled: bool = False
+    command: tuple[str, ...] = ()
+    restart_delay: float = 1.0
+    max_delay: float = 30.0
+    agent_port: int = 8766
+
+
+@dataclass(frozen=True)
 class OrchestratorConfig:
     db_path: Path
     artifact_dir: Path
@@ -174,6 +201,9 @@ class OrchestratorConfig:
     limits: LimitsConfig = field(default_factory=LimitsConfig)
     failure_policy: FailurePolicyConfig = field(default_factory=FailurePolicyConfig)
     routing: RoutingConfig = field(default_factory=RoutingConfig)
+    features: FeaturesConfig = field(default_factory=FeaturesConfig)
+    web: WebConfig = field(default_factory=WebConfig)
+    tunnel: TunnelConfig = field(default_factory=TunnelConfig)
     resources: tuple[ResourceConfig, ...] = ()
     provider_instances: tuple[ProviderInstanceConfig, ...] = ()
     source_path: Path | None = None
@@ -213,13 +243,75 @@ def _parse_limits(raw: dict | None) -> LimitsConfig:
     try:
         max_attempts = int(section.get("max_attempts", DEFAULT_MAX_ATTEMPTS))
         hard_ceiling = int(section.get("hard_ceiling", DEFAULT_HARD_CEILING))
+        slot_reclaim_seconds = float(section.get("slot_reclaim_seconds", 900.0))
     except (TypeError, ValueError) as exc:
         raise ConfigError(f"invalid [limits] value: {exc}") from exc
     if max_attempts < 1:
         raise ConfigError("[limits].max_attempts must be at least 1")
     if hard_ceiling < max_attempts:
         raise ConfigError("[limits].hard_ceiling must be greater than or equal to max_attempts")
-    return LimitsConfig(max_attempts=max_attempts, hard_ceiling=hard_ceiling)
+    if slot_reclaim_seconds <= 0:
+        raise ConfigError("[limits].slot_reclaim_seconds must be positive")
+    return LimitsConfig(
+        max_attempts=max_attempts,
+        hard_ceiling=hard_ceiling,
+        slot_reclaim_seconds=slot_reclaim_seconds,
+    )
+
+
+def _parse_features(raw: dict | None) -> FeaturesConfig:
+    section = raw or {}
+
+    def flag(name: str, default: bool) -> bool:
+        value = section.get(name, default)
+        if not isinstance(value, bool):
+            raise ConfigError(f"[features].{name} must be true or false")
+        return value
+
+    return FeaturesConfig(
+        system_one_ranker=flag("system_one_ranker", False),
+        discussion_table=flag("discussion_table", True),
+        web_dashboard=flag("web_dashboard", True),
+        browser_resources=flag("browser_resources", False),
+        tunnel=flag("tunnel", False),
+    )
+
+
+def _parse_web(raw: dict | None) -> WebConfig:
+    section = raw or {}
+    host = str(section.get("host", "127.0.0.1"))
+    try:
+        port = int(section.get("port", 8765))
+    except (TypeError, ValueError) as exc:
+        raise ConfigError(f"invalid [web].port: {exc}") from exc
+    if not 1 <= port <= 65_535:
+        raise ConfigError("[web].port must be between 1 and 65535")
+    return WebConfig(host=host, port=port)
+
+
+def _parse_tunnel(raw: dict | None) -> TunnelConfig:
+    section = raw or {}
+    raw_command = section.get("command", [])
+    if not isinstance(raw_command, list) or any(not isinstance(item, str) for item in raw_command):
+        raise ConfigError("[tunnel].command must be a list of strings")
+    try:
+        restart_delay = float(section.get("restart_delay", 1.0))
+        max_delay = float(section.get("max_delay", 30.0))
+        agent_port = int(section.get("agent_port", 8766))
+    except (TypeError, ValueError) as exc:
+        raise ConfigError(f"invalid [tunnel] value: {exc}") from exc
+    if restart_delay < 0 or max_delay < restart_delay:
+        raise ConfigError("[tunnel] requires 0 <= restart_delay <= max_delay")
+    if not 1 <= agent_port <= 65_535:
+        raise ConfigError("[tunnel].agent_port must be between 1 and 65535")
+    return TunnelConfig(
+        enabled=_as_bool(section.get("enabled"), False),
+        command=tuple(raw_command),
+        restart_delay=restart_delay,
+        max_delay=max_delay,
+        agent_port=agent_port,
+    )
+
 
 
 def _parse_failure_policy(raw: dict | None) -> FailurePolicyConfig:
@@ -302,6 +394,9 @@ def load_config(path: str | Path | None = None) -> OrchestratorConfig:
     limits = _parse_limits(raw.get("limits"))
     failure_policy = _parse_failure_policy(raw.get("failure_policy"))
     routing = _parse_routing(raw.get("routing"))
+    features = _parse_features(raw.get("features"))
+    web = _parse_web(raw.get("web"))
+    tunnel = _parse_tunnel(raw.get("tunnel"))
 
     return OrchestratorConfig(
         db_path=db_path,
@@ -312,6 +407,9 @@ def load_config(path: str | Path | None = None) -> OrchestratorConfig:
         limits=limits,
         failure_policy=failure_policy,
         routing=routing,
+        features=features,
+        web=web,
+        tunnel=tunnel,
         resources=resources,
         provider_instances=instances,
         source_path=source,

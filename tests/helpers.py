@@ -105,6 +105,7 @@ def fake_instance(
     *,
     enabled: bool = True,
     endpoint: dict[str, Any] | None = None,
+    limits: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     return {
         "id": instance_id or f"{resource_id}:default",
@@ -112,6 +113,7 @@ def fake_instance(
         "enabled": enabled,
         "auth": {"method": "none", "secret_refs": []},
         "endpoint": endpoint or {},
+        "limits": limits or {},
     }
 
 
