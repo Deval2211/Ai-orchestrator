@@ -91,7 +91,7 @@ concurrency = 1
 # ---------------------------------------------------------------------------
 # [[resources]]
 # id = "opencode-local"
-# type = "cli_agent"
+# type = "coding_cli"
 # adapter = "cli_subprocess"
 # enabled = true
 #

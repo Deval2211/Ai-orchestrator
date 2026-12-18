@@ -77,6 +77,9 @@ ensure_config() {
   log "no config found; writing an offline starter config to $CONFIG"
   mkdir -p "$(dirname "$CONFIG")"
   cat > "$CONFIG" <<'TOML'
+# AI Orchestrator configuration. Everything here is also editable from the
+# dashboard Settings page (http://127.0.0.1:8765/settings) with hot-reload.
+
 [orchestrator]
 db_path = "~/.local/share/ai-orchestrator/orchestrator.db"
 artifact_dir = "~/.local/share/ai-orchestrator/artifacts"
@@ -110,7 +113,8 @@ port = 8765
 enabled = false
 agent_port = 8766
 
-# Offline starter resource: replace with a real provider when ready.
+# Offline starter resource. Open Settings in the dashboard to add a real
+# provider (API key env reference, model, base URL) without editing this file.
 [[resources]]
 id = "fake-api"
 type = "llm_api"
@@ -119,6 +123,15 @@ enabled = true
 
 [resources.capabilities]
 domains = ["general"]
+[resources.capabilities.features]
+streaming = true
+
+[resources.privacy]
+confidentiality = "suitable"
+
+[resources.selection]
+strength_tier = 2
+cost_tier = "free"
 
 [[provider_instances]]
 id = "fake-api:default"
@@ -132,7 +145,7 @@ secret_refs = []
 [provider_instances.limits]
 concurrency = 1
 TOML
-  warn "edit $CONFIG to add real providers; the fake adapter works offline."
+  warn "offline starter config written; open http://127.0.0.1:8765/settings to add real providers."
 }
 
 cli() {

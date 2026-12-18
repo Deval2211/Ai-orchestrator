@@ -358,3 +358,280 @@ def test_discussion_routes_against_contract_shape(service: Service) -> None:
 
     listed = client.get("/discussions")
     assert "Choose a triage policy" in listed.text
+
+
+# -- configurable dashboard / task runner -------------------------------------
+
+
+def _global_settings_form(service: Service, **overrides: str) -> dict[str, str]:
+    config = service.config
+    data = {
+        "db_path": str(config.db_path),
+        "artifact_dir": str(config.artifact_dir),
+        "adapter_timeout_seconds": str(config.adapter_timeout_seconds),
+        "max_event_bytes": str(config.max_event_bytes),
+        "max_artifact_bytes": str(config.max_artifact_bytes),
+        "max_attempts": str(config.limits.max_attempts),
+        "hard_ceiling": str(config.limits.hard_ceiling),
+        "slot_reclaim_seconds": str(config.limits.slot_reclaim_seconds),
+        "cooldown_seconds": ", ".join(str(v) for v in config.failure_policy.cooldown_seconds),
+        "jitter_max": str(config.failure_policy.jitter_max),
+        "ranking_source": config.routing.ranking_source,
+        "web_host": config.web.host,
+        "web_port": str(config.web.port),
+        "tunnel_agent_port": str(config.tunnel.agent_port),
+        "tunnel_restart_delay": str(config.tunnel.restart_delay),
+        "tunnel_max_delay": str(config.tunnel.max_delay),
+        "tunnel_command": "\n".join(config.tunnel.command),
+    }
+    if config.failure_policy.quota_disables_account:
+        data["quota_disables_account"] = "1"
+    for name, value in overrides.items():
+        data[name] = value
+    return data
+
+
+def test_home_has_task_form_and_runs_task(client: TestClient) -> None:
+    home = client.get("/")
+    assert 'action="/tasks"' in home.text
+    assert "Run a task" in home.text
+
+    planned = client.post(
+        "/tasks",
+        data={"goal": "Summarize the README", "action": "plan"},
+        follow_redirects=False,
+    )
+    assert planned.status_code == 303
+    assert planned.headers["location"].startswith("/plans/")
+
+    ran = client.post(
+        "/tasks",
+        data={"goal": "Summarize the README", "action": "run"},
+        follow_redirects=False,
+    )
+    assert ran.status_code == 303
+    assert ran.headers["location"].startswith("/executions/")
+
+    detail = client.get(ran.headers["location"])
+    assert detail.status_code == 200
+    assert "succeeded" in detail.text
+
+
+def test_settings_page_saves_and_hot_reloads(
+    client: TestClient, service: Service
+) -> None:
+    page = client.get("/settings")
+    assert page.status_code == 200
+    assert "Global configuration" in page.text
+    assert "Add a resource / provider" in page.text
+    assert "fake-api:default" in page.text
+
+    response = client.post(
+        "/settings",
+        data=_global_settings_form(
+            service,
+            max_attempts="2",
+            hard_ceiling="4",
+            cooldown_seconds="10, 20, 30",
+            ranking_source="julia",
+        ),
+        follow_redirects=False,
+    )
+    assert response.status_code == 303
+    assert response.headers["location"] == "/settings?saved=1"
+
+    assert service.config.limits.max_attempts == 2
+    assert service.config.limits.hard_ceiling == 4
+    assert service.config.failure_policy.cooldown_seconds == (10.0, 20.0, 30.0)
+    assert service.config.routing.ranking_source == "julia"
+
+    plan = service.plan_task("Summarize")
+    assert plan["limits"]["max_attempts"] == 2
+    assert plan["ranking"]["configured_source"] == "julia"
+
+    saved = client.get("/settings?saved=1")
+    assert "Configuration saved and reloaded." in saved.text
+
+
+def test_settings_validation_error_does_not_overwrite_config(
+    client: TestClient, service: Service
+) -> None:
+    before = service.config.source_path.read_text(encoding="utf-8")
+    response = client.post(
+        "/settings",
+        data=_global_settings_form(service, max_attempts="0"),
+        follow_redirects=False,
+    )
+    assert response.status_code == 400
+    assert "max_attempts" in response.text
+    assert service.config.source_path.read_text(encoding="utf-8") == before
+    assert service.config.limits.max_attempts == 3
+
+
+def test_settings_add_update_and_delete_resource(
+    client: TestClient, service: Service
+) -> None:
+    added = client.post(
+        "/settings/resources/add",
+        data={
+            "resource_id": "groq-main",
+            "type": "llm_api",
+            "adapter": "openai_compatible",
+            "enabled": "1",
+            "domains": "general, code",
+            "features": "streaming",
+            "strength_tier": "3",
+            "cost_tier": "free_or_byok",
+            "confidentiality": "review_required",
+            "instance_id": "groq-main:default",
+            "secret_ref": "GROQ_API_KEY",
+            "base_url": "https://api.groq.com/openai/v1",
+            "model": "openai/gpt-oss-20b",
+            "temperature": "0",
+            "max_tokens": "512",
+            "concurrency": "1",
+            "process_command": "",
+            "process_args": "",
+            "process_input_mode": "auto",
+        },
+        follow_redirects=False,
+    )
+    assert added.status_code == 303
+    instance = service.config.instance("groq-main:default")
+    assert instance is not None
+    assert instance.auth["secret_refs"] == ["env:GROQ_API_KEY"]
+    assert instance.endpoint["model"] == "openai/gpt-oss-20b"
+
+    updated = client.post(
+        "/settings/instances/groq-main:default",
+        data={
+            "enabled": "1",
+            "auth_method": "api_key_env",
+            "secret_refs": "env:GROQ_API_KEY",
+            "base_url": "https://api.groq.com/openai/v1",
+            "model": "openai/gpt-oss-20b",
+            "temperature": "0",
+            "max_tokens": "256",
+            "concurrency": "2",
+        },
+        follow_redirects=False,
+    )
+    assert updated.status_code == 303
+    assert service.config.instance("groq-main:default").endpoint["max_tokens"] == 256
+    assert service.config.instance("groq-main:default").limits["concurrency"] == 2
+
+    # New plans immediately see the added provider (hot reload).
+    plan = service.plan_task("Summarize the README")
+    assert "groq-main:default" in [item["provider_instance_id"] for item in plan["ranked_candidates"]]
+
+    deleted = client.post(
+        "/settings/resources/groq-main/delete", follow_redirects=False
+    )
+    assert deleted.status_code == 303
+    assert service.config.resource("groq-main") is None
+    assert service.config.instance("groq-main:default") is None
+
+
+def test_settings_rejects_raw_secret_and_invalid_toml(
+    client: TestClient, service: Service
+) -> None:
+    before = service.config.source_path.read_text(encoding="utf-8")
+    bad = client.post(
+        "/settings/raw",
+        data={"toml_text": "[orchestrator\nbroken"},
+        follow_redirects=False,
+    )
+    assert bad.status_code == 400
+    assert "invalid TOML" in bad.text
+    assert service.config.source_path.read_text(encoding="utf-8") == before
+
+    raw_secret = client.post(
+        "/settings/resources/add",
+        data={
+            "resource_id": "leaky",
+            "type": "llm_api",
+            "adapter": "openai_compatible",
+            "enabled": "1",
+            "secret_ref": "sk-" + "a" * 32,
+            "base_url": "https://example.test/v1",
+            "model": "m",
+        },
+        follow_redirects=False,
+    )
+    assert raw_secret.status_code == 400
+    assert "raw credential" in raw_secret.text
+    assert service.config.resource("leaky") is None
+    # A raw secret in the advanced editor is rejected instead of being persisted.
+    toml_text = service.config.source_path.read_text(encoding="utf-8").replace(
+        'adapter = "fake"', 'adapter = "fake"\nraw_key = "sk-' + "b" * 32 + '"'
+    )
+    rejected = client.post(
+        "/settings/raw", data={"toml_text": toml_text}, follow_redirects=False
+    )
+    assert rejected.status_code == 400
+    assert "raw secret" in rejected.text
+
+
+def test_agents_page_create_and_disable(client: TestClient, service: Service) -> None:
+    page = client.get("/agents")
+    assert page.status_code == 200
+    assert "Create or update agent" in page.text
+
+    created = client.post(
+        "/agents",
+        data={
+            "name": "reviewer",
+            "role": "code review",
+            "instructions": "Check the diff.",
+            "privacy_class": "public",
+            "resource_selector": "auto",
+            "tools": "read, test",
+        },
+        follow_redirects=False,
+    )
+    assert created.status_code == 303
+    specs = service.list_agent_specs()
+    assert [spec["name"] for spec in specs] == ["reviewer"]
+    assert specs[0]["tools"] == ["read", "test"]
+
+    listed = client.get("/agents")
+    assert "reviewer" in listed.text
+    assert "Disable" in listed.text
+
+    disabled = client.post("/agents/reviewer/disable", follow_redirects=False)
+    assert disabled.status_code == 303
+    assert service.list_agent_specs() == []
+
+
+def test_approvals_page_and_plan_approval_flow(
+    client: TestClient, service: Service
+) -> None:
+    page = client.get("/approvals")
+    assert page.status_code == 200
+    assert "Record an approval decision" in page.text
+
+    plan = service.plan_task(
+        "Publish the release notes", requirements={"external_write": True}
+    )
+    assert plan["approval_required"] is True
+    plan_page = client.get(f"/plans/{plan['id']}")
+    assert "Approval required" in plan_page.text
+    assert "Approve plan" in plan_page.text
+
+    approved = client.post(
+        f"/plans/{plan['id']}/approve",
+        data={"actor": "operator", "reasons": "reviewed"},
+        follow_redirects=False,
+    )
+    assert approved.status_code == 303
+
+    after = client.get(f"/plans/{plan['id']}")
+    assert "Execute approved plan" in after.text
+
+    executed = client.post(f"/plans/{plan['id']}/execute", follow_redirects=False)
+    assert executed.status_code == 303
+    assert executed.headers["location"].startswith("/executions/")
+
+    listed = client.get("/approvals")
+    assert plan["id"] in listed.text
+    assert "approved" in listed.text

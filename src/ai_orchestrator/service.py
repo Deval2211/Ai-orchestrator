@@ -41,6 +41,23 @@ class Service:
     ) -> "Service":
         return cls(load_config(path), adapter_factory=adapter_factory)
 
+    def reload_config(self, config: OrchestratorConfig | None = None) -> OrchestratorConfig:
+        """Apply a validated config to new plans without restarting the process."""
+        new_config = config if config is not None else load_config(self.config.source_path)
+        if new_config.db_path != self.config.db_path:
+            self.db = Database(new_config.db_path)
+            self.db.initialize()
+        self.config = new_config
+        self.registry = Registry(self.db, new_config)
+        self.registry.sync_declared()
+        self.router = Router(self.registry, new_config)
+        self.executor = Executor(
+            self.db, self.registry, new_config, self.adapter_factory
+        )
+        if hasattr(self, "_discussions"):
+            del self._discussions
+        return new_config
+
     # -- planning --------------------------------------------------------------
 
     def plan_task(

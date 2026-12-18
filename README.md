@@ -98,7 +98,32 @@ One entry point covers environment, database and servers:
 `run.sh` requires `uv` and Python 3.12+, creates `.venv` when missing and installs
 into it. It reads `AI_ORCHESTRATOR_CONFIG` (default
 `~/.config/ai-orchestrator/config.toml`) and writes an offline starter config with
-the `fake` adapter when that file does not exist yet; edit it to add real providers.
+the `fake` adapter when that file does not exist yet.
+
+## Dashboard
+
+`./run.sh` serves the dashboard at <http://127.0.0.1:8765/>. It is the no-code
+operator surface for the whole app:
+
+- **Run a task** on the home page: goal, domains, confidentiality, preferred
+  instance and agent spec; plan-only or plan-and-run, with the plan page offering
+  approval and execution actions.
+- **Settings** (`/settings`): edit storage paths, attempt limits, failure policy,
+  ranking source, feature flags, web/tunnel options, and every resource/account
+  (type, adapter, domains, strength/cost tier, privacy, secret references, base
+  URL, model, temperature, max tokens, concurrency, CLI process settings, browser
+  profile). Add, update or delete resources and instances. Changes are validated,
+  saved atomically to the TOML file and hot-reloaded for new plans.
+- **Agents** (`/agents`): create or version AgentSpecs and disable them without
+  losing history.
+- **Approvals** (`/approvals`): record idempotent approval decisions; plans that
+  require approval show the approve/execute flow on their plan page.
+- **Resources**, **Executions** (live SSE events, attempts, verification,
+  artifacts, cancellation) and **Discussions** (parallel seats + proposal).
+
+A raw TOML editor is available under Settings → Advanced for anything the forms
+do not cover. Invalid TOML, unknown adapters, bad limits or raw credentials are
+rejected on save with a specific reason and leave the previous config intact.
 
 The equivalent manual steps:
 

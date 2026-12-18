@@ -8,10 +8,11 @@ Raw credentials are never accepted here -- only secret references such as
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import tomllib
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from .errors import ConfigError, SecretResolutionError
@@ -27,6 +28,13 @@ KNOWN_RESOURCE_TYPES = {
     "browser_profile",
     "browser_ai",
     "mcp_service",
+}
+
+KNOWN_ADAPTERS = {
+    "fake",
+    "openai_compatible",
+    "cli_subprocess",
+    "browser",
 }
 
 DEFAULT_TIMEOUT_SECONDS = 60.0
@@ -80,6 +88,11 @@ class ResourceConfig:
             raise ConfigError(
                 f"resource {raw['id']!r} has unknown type {raw['type']!r}; "
                 f"expected one of {sorted(KNOWN_RESOURCE_TYPES)}"
+            )
+        if str(raw["adapter"]) not in KNOWN_ADAPTERS:
+            raise ConfigError(
+                f"resource {raw['id']!r} has unknown adapter {raw['adapter']!r}; "
+                f"expected one of {sorted(KNOWN_ADAPTERS)}"
             )
         return cls(
             id=str(raw["id"]),
@@ -434,3 +447,164 @@ def resolve_secret(ref: str) -> str:
             raise SecretResolutionError(f"secret file {path} is empty")
         return value
     raise SecretResolutionError(f"unsupported secret reference scheme in {ref!r}")
+
+
+# -- writing configuration back to TOML ----------------------------------------
+
+
+def _toml_scalar(value: object) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, int | float):
+        return str(value)
+    if isinstance(value, str):
+        return json.dumps(value, ensure_ascii=False)
+    if isinstance(value, (list, tuple)):
+        return "[" + ", ".join(_toml_scalar(item) for item in value) + "]"
+    if value is None:
+        return '""'
+    raise ConfigError(f"cannot serialize {type(value).__name__} to TOML")
+
+
+def _emit_table(lines: list[str], header: str, data: dict) -> None:
+    scalars = [(key, value) for key, value in data.items() if not isinstance(value, dict)]
+    tables = [(key, value) for key, value in data.items() if isinstance(value, dict)]
+    if scalars or not tables:
+        lines.append(f"[{header}]")
+        for key, value in scalars:
+            lines.append(f"{key} = {_toml_scalar(value)}")
+        lines.append("")
+    for key, value in tables:
+        _emit_table(lines, f"{header}.{key}", value)
+
+
+def _emit_sections(lines: list[str], prefix: str, sections: dict[str, dict]) -> None:
+    for name, data in sections.items():
+        if data:
+            _emit_table(lines, f"{prefix}.{name}", data)
+
+
+def config_to_toml(config: OrchestratorConfig) -> str:
+    """Serialize the validated configuration dataclasses to readable TOML."""
+    lines: list[str] = ["# AI Orchestrator configuration (editable from the dashboard Settings page)", ""]
+    _emit_table(
+        lines,
+        "orchestrator",
+        {
+            "db_path": str(config.db_path),
+            "artifact_dir": str(config.artifact_dir),
+            "adapter_timeout_seconds": config.adapter_timeout_seconds,
+            "max_event_bytes": config.max_event_bytes,
+            "max_artifact_bytes": config.max_artifact_bytes,
+        },
+    )
+    _emit_table(
+        lines,
+        "limits",
+        {
+            "max_attempts": config.limits.max_attempts,
+            "hard_ceiling": config.limits.hard_ceiling,
+            "slot_reclaim_seconds": config.limits.slot_reclaim_seconds,
+        },
+    )
+    _emit_table(
+        lines,
+        "failure_policy",
+        {
+            "cooldown_seconds": list(config.failure_policy.cooldown_seconds),
+            "jitter_max": config.failure_policy.jitter_max,
+            "quota_disables_account": config.failure_policy.quota_disables_account,
+        },
+    )
+    _emit_table(lines, "routing", {"ranking_source": config.routing.ranking_source})
+    _emit_table(
+        lines,
+        "features",
+        {
+            "system_one_ranker": config.features.system_one_ranker,
+            "discussion_table": config.features.discussion_table,
+            "web_dashboard": config.features.web_dashboard,
+            "browser_resources": config.features.browser_resources,
+            "tunnel": config.features.tunnel,
+        },
+    )
+    _emit_table(lines, "web", {"host": config.web.host, "port": config.web.port})
+    _emit_table(
+        lines,
+        "tunnel",
+        {
+            "enabled": config.tunnel.enabled,
+            "command": list(config.tunnel.command),
+            "restart_delay": config.tunnel.restart_delay,
+            "max_delay": config.tunnel.max_delay,
+            "agent_port": config.tunnel.agent_port,
+        },
+    )
+
+    for resource in config.resources:
+        lines.append("[[resources]]")
+        lines.append(f"id = {_toml_scalar(resource.id)}")
+        lines.append(f"type = {_toml_scalar(resource.type)}")
+        lines.append(f"adapter = {_toml_scalar(resource.adapter)}")
+        lines.append(f"enabled = {_toml_scalar(resource.enabled)}")
+        lines.append("")
+        _emit_sections(
+            lines,
+            "resources",
+            {
+                "capabilities": resource.capabilities,
+                "privacy": resource.privacy,
+                "selection": resource.selection,
+                "catalog": resource.catalog,
+            },
+        )
+
+    for instance in config.provider_instances:
+        lines.append("[[provider_instances]]")
+        lines.append(f"id = {_toml_scalar(instance.id)}")
+        lines.append(f"resource_id = {_toml_scalar(instance.resource_id)}")
+        lines.append(f"enabled = {_toml_scalar(instance.enabled)}")
+        lines.append("")
+        _emit_sections(
+            lines,
+            "provider_instances",
+            {
+                "auth": instance.auth,
+                "environment": instance.environment,
+                "process": instance.process,
+                "privacy_overrides": instance.privacy_overrides,
+                "limits": instance.limits,
+                "endpoint": instance.endpoint,
+            },
+        )
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def _atomic_write_validated(path: Path, text: str) -> OrchestratorConfig:
+    path = Path(path).expanduser()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_name(f".{path.name}.tmp")
+    temp.write_text(text, encoding="utf-8")
+    try:
+        loaded = load_config(temp)
+    except Exception:
+        temp.unlink(missing_ok=True)
+        raise
+    os.replace(temp, path)
+    return replace(loaded, source_path=path)
+
+
+def save_config_file(config: OrchestratorConfig, path: str | Path | None = None) -> OrchestratorConfig:
+    """Write ``config`` atomically, validate it by reloading, and return the loaded config."""
+    target = Path(path) if path is not None else config.source_path
+    if target is None:
+        raise ConfigError("configuration has no source path to save to")
+    return _atomic_write_validated(target, config_to_toml(config))
+
+
+def save_config_text(text: str, path: str | Path) -> OrchestratorConfig:
+    """Validate and save raw TOML text (dashboard advanced editor)."""
+    target = Path(path)
+    if not str(text).strip():
+        raise ConfigError("configuration text is empty")
+    return _atomic_write_validated(target, text)
