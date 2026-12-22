@@ -1,62 +1,43 @@
-# Phase 3: Execution
+# Phase 3 — Adapters (direct API, coding CLIs, browser scaffold)
 
-**Status:** planned; implementation not started
+**Status:** planned; not started
+**Architecture:** [`../specs/standalone-architecture.md`](../specs/standalone-architecture.md) §3
 
 ## Goal
 
-Execute real coding work through native CLI protocols with account isolation, normalized events, artifacts, cancellation and a durable Kanban path. Add local-model support only when an actual local server is needed.
+Real resources behind the core spine: one direct-API provider, structured coding-CLI adapters with
+a CLI-compatibility layer, and an honest browser scaffold backed by browser-use.
 
 ## Work items
 
-### 3.1 First coding CLI adapter
+### 3.1 Direct API adapter
 
-- [ ] Select the supported OpenCode HTTP/SDK or ACP path after testing the installed version.
-- [ ] Implement open/start/stream/interrupt/resume/close with truthful capabilities.
-- [ ] Capture native session/thread/turn references and changed-file artifacts.
-- [ ] Use recorded native transcripts for normal regression tests and a gated live smoke test.
-- [ ] Do not fall back to PTY scraping while a structured interface is available.
+- [ ] Port OmniRoute `open-sse/handlers/` + `executors/` OpenAI-compatible semantics
+      (models, chat completions, error classes) to `adapters/openai_compatible`.
+- [ ] Secret refs only; redaction at the adapter boundary; bounded raw-frame retention.
 
-### 3.2 Account and process isolation
+### 3.2 Coding-CLI adapters (first wave: OpenCode)
 
-- [ ] Map credentials, config, sessions, caches and background-server ownership for the adapter.
-- [ ] Construct explicit account environments and remove undeclared ambient credentials.
-- [ ] Verify two real accounts cannot observe each other's state before enabling multi-account use.
-- [ ] Terminate only owned process groups/servers/listeners.
+- [ ] Port T3 `packages/provider-opencode` open/start/stream/interrupt/resume/close with
+      truthful capabilities; capture native session/thread/turn refs + changed-file artifacts.
+- [ ] Port Orca CLI-compat layer (`src/shared/agent-launch`, `src/cli`) as the launch/detection
+      layer beneath adapters: agent catalog, launch args, session discovery, terminal bridge.
+- [ ] Recorded-transcript replay tests for normal regression; live smoke gated on installed CLI.
+- [ ] Kiro/Pi adapters only after OpenCode proves the pattern (T3 `provider-kiro`/`provider-pi`).
 
-### 3.3 Kanban lane and workspaces
+### 3.3 Account & process isolation
 
-- [ ] Add the small Hermes lane and required completion/review/block handoffs.
-- [ ] Bind executions to Kanban task/run and workspace identifiers.
-- [ ] Use per-workspace locks and Git worktrees for parallel code mutation.
-- [ ] Persist intent/outbox before provider side effects and support duplicate-safe worker retries.
+- [ ] Per-instance HOME/XDG/env isolation; remove undeclared ambient credentials.
+- [ ] Two-real-account proof that instances cannot observe each other before multi-account use.
+- [ ] Terminate only owned process groups.
 
-### 3.4 Additional resources
+### 3.4 Browser scaffold
 
-- [ ] Add Kiro only after its native protocol and two-account isolation checks pass.
-- [ ] Add other CLIs individually through the same capability/event contract; installation is not claimed by documentation.
-- [ ] Add an Ollama/local OpenAI-compatible adapter when a real local model server and suitable model are available.
-- [ ] Add optional FreeLLMAPI integration after its service and supported read/inference contracts pass verification.
+- [ ] Wrap browser-use (`browser_use/`) with dedicated profiles, manual-auth pause,
+      observed auth state; never CAPTCHA-solve or export cookies.
 
-### 3.5 Verification
+## Acceptance
 
-- [ ] Capture diff, changed files, test/lint/type-check output and artifact hashes.
-- [ ] Separate native process completion from verification acceptance.
-- [ ] Route semantic review/rework through Hermes Kanban.
-
-## Deliverable
-
-Hermes assigns a bounded repository fix to a coding CLI in an isolated workspace, displays progress, records the native session and artifacts, and sends the result through review.
-
-## Acceptance criteria
-
-- [ ] A real CLI task modifies only its authorized workspace and produces a diff plus verification evidence.
-- [ ] Native session identifiers support resume where the provider advertises it.
-- [ ] Cancellation leaves no owned child process or server behind.
-- [ ] Duplicate Kanban dispatch does not repeat work.
-- [ ] A reviewer can reject the result and trigger bounded linked rework.
-- [ ] Two-account isolation is either demonstrated or the adapter remains explicitly single-account.
-- [ ] Every advertised adapter capability has a fixture or live verification result.
-
-## Explicitly deferred
-
-A universal adapter for every CLI, remote workers, browser automation and adaptive multi-agent swarms.
+- Two-account isolation proof passes with a real CLI.
+- Recorded-transcript replay green; live smoke recorded with execution IDs.
+- Phase gate: owner review before Phase 4.

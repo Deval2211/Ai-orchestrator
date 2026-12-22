@@ -1,3 +1,3 @@
-"""AI Orchestrator: resource intelligence and execution coordination behind Hermes."""
+"""AI Orchestrator — standalone resource orchestration engine."""
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"

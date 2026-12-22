@@ -2,10 +2,11 @@
 
 An intelligent, extensible resource-orchestration engine that turns **Hermes** into a unified control center for LLM APIs and gateways, coding agents and CLI accounts, local model servers, and sanctioned browser-based AI services—with task-based allocation and complete execution continuity.
 
-> **Status:** Phase 1 local vertical slice implemented; one live-resource smoke test still pending.
+> **Status:** standalone rebuild in progress (2026-12-18). Old flat implementation deleted;
+> new 21-package layout skeletoned; donor material imported under [`donors/`](donors/).
 > **Project path:** `/home/deval/Project/Ai-orchestrator`
-> **Start here:** [`specs/design_draft.md`](specs/design_draft.md)
-> **Documentation index:** [`docs/README.md`](docs/README.md)
+> **Start here:** [`specs/standalone-architecture.md`](specs/standalone-architecture.md)
+> **Phase plan:** [`phases/`](phases/) — rewritten for the standalone build
 
 ## Vision
 
@@ -65,12 +66,12 @@ The recommended initial stack is Python 3.12+, SQLite, native MCP, a small Kanba
 
 | Phase | Outcome |
 |---|---|
-| [1 — Foundation](phases/phase-1-foundation.md) | One Hermes → plan → execute → durable-record vertical slice |
-| [2 — Intelligence](phases/phase-2-intelligence.md) | Explainable System 1 selection and bounded fallback/escalation |
-| [3 — Execution](phases/phase-3-execution.md) | Coding CLI, account isolation, normalized events, Kanban/workspaces |
-| [4 — Browser](phases/phase-4-browser.md) | One sanctioned manually authenticated browser workflow |
-| [5 — Continuity](phases/phase-5-continuity.md) | Native resume, portable handoff, restart recovery and usage views |
-| [6 — Advanced](phases/phase-6-advanced.md) | Parallel agents, evidence-based routing and optional remote workers |
+| [1 — Foundation](phases/phase-1-foundation.md) | Standalone 21-package skeleton; from-scratch closure relocated; donors imported |
+| [2 — Core spine](phases/phase-2-core-spine.md) | Store/registry/routing/execution ports + verification gate, with parity tests |
+| [3 — Adapters](phases/phase-3-execution.md) | Direct API, coding CLIs (OpenCode first) with CLI-compat layer, account isolation, browser scaffold |
+| [4 — Surfaces](phases/phase-4-surfaces.md) | MCP stdio, bearer agent API, from-scratch dashboard (Orca UI reference) |
+| [5 — Standalone capabilities](phases/phase-5-standalone-capabilities.md) | Task lane, credentials, ACP, workspaces, handoff, transport, watch |
+| [6 — Intelligence & eval](phases/phase-6-intelligence-eval.md) | Catalog, usage accounting, router eval, discussion, optional extras |
 
 ### Research
 

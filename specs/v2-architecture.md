@@ -1,5 +1,13 @@
 # AI Orchestrator — v2 Architecture
 
+> **SUPERSEDED (2026-12-18) for implementation planning.** The canonical architecture is now
+> [`standalone-architecture.md`](standalone-architecture.md): the app is standalone with **no Hermes
+> runtime dependency** (Hermes is a client via MCP/agent API only), built by porting donor source
+> from `donors/`. This document is kept for history; its invariants (§1 product rules, §5
+> verification, §6 rotation/cooldowns, §11 configurability, §12 evidence discipline) remain binding
+> unless the standalone doc explicitly overrides them. Its "reuse Hermes primitives first" ruling is
+> **withdrawn** — the standalone decision replaces it.
+
 **Status:** approved direction 2026-12-11; implementation in progress.
 **Supersedes:** the Hermes-centric v1 specs. See [`v1-to-v2-decision-map.md`](v1-to-v2-decision-map.md).
 **Product:** self-contained, cost-free-aiming AI agent orchestration. Agents are cheap declarative
@@ -157,6 +165,12 @@ Rules:
   ranking order, retention) is named in config and can be overridden.
 - **No hardcoded free-model or provider catalog:** catalogs are timestamped observations refreshed from
   configured sources; deprecated entries become ineligible automatically.
+- **Reuse Hermes primitives first:** before adding a Python module, check whether Hermes already
+  provides it — Kanban for task/handoff state, `delegate_task` for cross-resource context,
+  `hermes fallback`/`hermes auth` for provider chains and credential pools, `hermes acp` for ACP,
+  `hermes worktree` for worktree lifecycle, `hermes peer` for cross-machine communication, and the
+  ssh terminal backend for A1↔laptop transport. Build only what Hermes does not already provide
+  (per FEATURE_DONOR_MAP reuse tiers: "already have" = do not rebuild).
 
 ## 12. Evidence discipline
 

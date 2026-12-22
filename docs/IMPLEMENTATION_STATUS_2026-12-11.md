@@ -147,7 +147,7 @@ Kept as the checklist that was executed; see §0 for evidence.
    **DONE 2026-12-15:** `[limits]`, `[failure_policy]`, `[routing]` parsed/validated in `config.py`,
    snapshotted into the plan; overrides covered by tests (56 passed).
 
-## 5. Later steps
+## 5. Later steps — reuse-first plan
 
 **Step 3 (app spine) COMPLETE 2026-12-15**; Steps 4–5 landed as scaffolding the same day.
 
@@ -156,16 +156,29 @@ Kept as the checklist that was executed; see §0 for evidence.
   `get_events(execution_id, since_seq)` (`migrations/0002_app_spine.sql`).
 - [x] FastAPI + SSE web dashboard (`webapp.py`) and a fake-seat discussion table (`discussion.py`,
   `migrations/0003_discussions.sql`).
-- [x] Remote agent API (`agent_server.py`, bearer token from an env var) and reverse-tunnel
-  supervisor (`tunnel.py`).
+- [x] Remote agent API (`agent_server.py`, bearer token from an env var). **Tunnel supervision removed:**
+  the Hermes ssh terminal backend (already live to laptop) and `hermes peer` (cross-machine bot DMs)
+  carry A1↔laptop communication; no Python reverse-SSH supervisor needed.
 - [x] CLI subprocess adapter (`adapters/cli_subprocess.py`) and an honest browser adapter scaffold
-  (`adapters/browser.py`, refuses rather than faking success).
+  (`adapters/browser.py`, refuses rather than faking success). **ACP handled by `hermes acp`** on PATH;
+  no from-scratch ACP adapter module.
 - [x] CLI + MCP surfaces extended (agents, approvals, discussions, events, tree, cancel, dashboard,
   agent-server).
-- [ ] Real CLI wave (OpenCode first, then Kiro/Pi) and two-account isolation proof.
-- [ ] Julia 1.5 MCQ adapter (**optional ranker only**; the app is fully functional without it).
-- [ ] Handoff bundles, worktree merge queue.
-- [ ] Browser automation body (Playwright persistent profiles, visible manual-auth mode).
+- [x] Julia 1.5 MCQ adapter (`src/ai_orchestrator/julia.py`) + router integration: optional ranker only,
+  deterministic fallback always available.
+- [ ] **Real CLI wave (OpenCode first, then Kiro/Pi) and two-account isolation proof.**
+  Use `hermes auth add/list/reset/priority` for pooled credentials and `hermes fallback list/add/remove`
+  for the provider chain — do not rebuild account rotation or fallback logic in Python.
+- [ ] **Handoff bundles → Hermes Kanban tasks + `delegate_task` context.** Kanban tasks already carry
+  objective, comments, attachments, parent→child links, assignee, status. Cross-resource handoff privacy
+  revalidation is a thin wrapper over Kanban task fields.
+- [ ] **Worktree merge queue → `hermes worktree` + `hermes kanban link`.** Worktree audit/reclaim and
+  Kanban dependency gating already exist; second-agent verification = Kanban
+  `request-review` → `request-changes` → `complete` flow.
+- [ ] **Browser automation body** (Playwright persistent profiles, visible manual-auth mode).
+- [ ] **From-scratch modules removed:** `tunnel.py`, `adapters/acp.py`, `handoff.py` were deleted.
+  They duplicated Hermes primitives (`hermes acp`, `hermes kanban`, `hermes peer`, ssh terminal backend).
+  Per FEATURE_DONOR_MAP reuse tiers: "already have" = do not rebuild.
 
 
 ## 6. Evidence caveats
