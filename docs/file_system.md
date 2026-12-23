@@ -58,8 +58,13 @@ Ai-orchestrator/
 **Runtime paths (outside repo):** config `~/.config/ai-orchestrator/config.toml`;
 SQLite `~/.local/share/ai-orchestrator/`.
 
-**Planned in Phase 0** (not yet on disk): `src/ai_orchestrator/watch/detection/rules/*.toml`
-(22 herdr manifests, vendored), `catalog/data/FREE_TIERS.md`, `usage/data/model_prices.json`.
+**Vendored in Phase 0** (executed 2026-12-22):
+- `src/ai_orchestrator/watch/detection/rules/*.toml` (22 herdr manifests) and
+  `src/ai_orchestrator/watch/detection/*.toml` (22 manifests + `index.toml` reference data) with
+  `LICENSE` + `NOTICE.md`.
+- `src/ai_orchestrator/catalog/data/FREE_TIERS.md` with `LICENSE` + `NOTICE.md` (MIT).
+- `src/ai_orchestrator/usage/data/model_prices.json` with `LICENSE` + `NOTICE.md` (MIT).
+- `tests/` now holds regression tests for the relocated closure, CLI and vendored data.
 
 **Git notes:** `donors/` is untracked (~444M) — commit strategy pending owner decision;
 `.donors-cache/` is gitignored scratch (currently holds the 582M Orca clone; delete pending

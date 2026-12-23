@@ -1,22 +1,16 @@
 #!/usr/bin/env bash
-# One entry point for AI Orchestrator: environment, database, dashboard
-# (frontend + backend API), remote agent API and CLI.
+# One entry point for AI Orchestrator: environment, database and CLI.
 #
 # Usage:
-#   ./run.sh                 # set up, init, then serve dashboard (+ agent API if a token is set)
+#   ./run.sh                 # same as init (setup + starter config + database)
 #   ./run.sh setup           # check uv/python and install into .venv only
 #   ./run.sh init            # set up, write a starter config if missing, init the database
-#   ./run.sh dashboard       # serve only the web dashboard
-#   ./run.sh agent           # serve only the remote agent API
-#   ./run.sh cli <args...>   # run the CLI, e.g. ./run.sh cli smoke --goal "..."
+#   ./run.sh cli <args...>   # run the CLI, e.g. ./run.sh cli health
 #   ./run.sh test            # run the test suite in the venv
 #
 # Environment:
-#   AI_ORCHESTRATOR_CONFIG       config path (default ~/.config/ai-orchestrator/config.toml)
-#   AI_ORCHESTRATOR_WEB_PORT    dashboard port (default 8765)
-#   AI_ORCHESTRATOR_AGENT_PORT  agent API port (default 8766)
-#   AI_ORCHESTRATOR_AGENT_TOKEN bearer token; the agent API is skipped when unset
-#   PYTHON_BIN                 interpreter used to create the venv (default python3)
+#   AI_ORCHESTRATOR_CONFIG  config path (default ~/.config/ai-orchestrator/config.toml)
+#   PYTHON_BIN              interpreter used to create the venv (default python3)
 
 set -euo pipefail
 
@@ -25,19 +19,12 @@ cd "$ROOT"
 
 VENV="$ROOT/.venv"
 CONFIG="${AI_ORCHESTRATOR_CONFIG:-$HOME/.config/ai-orchestrator/config.toml}"
-WEB_HOST="${AI_ORCHESTRATOR_WEB_HOST:-127.0.0.1}"
-WEB_PORT="${AI_ORCHESTRATOR_WEB_PORT:-8765}"
-AGENT_HOST="${AI_ORCHESTRATOR_AGENT_HOST:-127.0.0.1}"
-AGENT_PORT="${AI_ORCHESTRATOR_AGENT_PORT:-8766}"
 PYTHON_BIN="${PYTHON_BIN:-python3}"
 MIN_PYTHON="3.12"
 
-WEB_PID=""
-AGENT_PID=""
-
 log()  { printf '\033[1;34m[ai-orchestrator]\033[0m %s\n' "$*"; }
-warn() { printf '\033[1;33m[ai-orchestrator] %s\033[0m\n' "$*" >&2; }
-die()  { printf '\033[1;31m[ai-orchestrator] %s\033[0m\n' "$*" >&2; exit 1; }
+warn() { printf '\033[1;33m[ai-orchestrator]\033[0m %s\n' "$*" >&2; }
+die()  { printf '\033[1;31m[ai-orchestrator]\033[0m %s\n' "$*" >&2; exit 1; }
 
 # -- checks -------------------------------------------------------------------
 
@@ -77,8 +64,7 @@ ensure_config() {
   log "no config found; writing an offline starter config to $CONFIG"
   mkdir -p "$(dirname "$CONFIG")"
   cat > "$CONFIG" <<'TOML'
-# AI Orchestrator configuration. Everything here is also editable from the
-# dashboard Settings page (http://127.0.0.1:8765/settings) with hot-reload.
+# AI Orchestrator configuration.
 
 [orchestrator]
 db_path = "~/.local/share/ai-orchestrator/orchestrator.db"
@@ -113,8 +99,7 @@ port = 8765
 enabled = false
 agent_port = 8766
 
-# Offline starter resource. Open Settings in the dashboard to add a real
-# provider (API key env reference, model, base URL) without editing this file.
+# Offline starter resource.
 [[resources]]
 id = "fake-api"
 type = "llm_api"
@@ -145,7 +130,7 @@ secret_refs = []
 [provider_instances.limits]
 concurrency = 1
 TOML
-  warn "offline starter config written; open http://127.0.0.1:8765/settings to add real providers."
+  warn "offline starter config written to $CONFIG; edit it to add real providers."
 }
 
 cli() {
@@ -157,78 +142,19 @@ init_db() {
   cli init
 }
 
-# -- servers ------------------------------------------------------------------
-
-cleanup() {
-  trap - INT TERM EXIT
-  for pid in "$WEB_PID" "$AGENT_PID"; do
-    if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
-      kill "$pid" 2>/dev/null || true
-      wait "$pid" 2>/dev/null || true
-    fi
-  done
-}
-
-start_dashboard() {
-  log "dashboard: http://$WEB_HOST:$WEB_PORT/"
-  "$VENV/bin/ai-orchestrator" --config "$CONFIG" dashboard \
-    --host "$WEB_HOST" --port "$WEB_PORT" &
-  WEB_PID=$!
-}
-
-start_agent() {
-  if [ -z "${AI_ORCHESTRATOR_AGENT_TOKEN:-}" ]; then
-    warn "AI_ORCHESTRATOR_AGENT_TOKEN is unset; skipping the remote agent API"
-    return
-  fi
-  log "agent API: http://$AGENT_HOST:$AGENT_PORT/v1/"
-  AI_ORCHESTRATOR_AGENT_TOKEN="$AI_ORCHESTRATOR_AGENT_TOKEN" \
-    "$VENV/bin/ai-orchestrator" --config "$CONFIG" agent-server \
-    --host "$AGENT_HOST" --port "$AGENT_PORT" &
-  AGENT_PID=$!
-}
-
-start_all() {
-  trap cleanup INT TERM EXIT
-  start_dashboard
-  start_agent
-  log "press Ctrl-C to stop"
-  wait
-}
-
 # -- dispatch -----------------------------------------------------------------
 
-command="${1:-start}"
+command="${1:-init}"
 case "$command" in
-  start)
-    setup
-    ensure_config
-    init_db
-    start_all
-    ;;
   setup)
     setup
     ;;
   init)
+    shift || true
+    [ "$#" -eq 0 ] || die "unknown argument(s): $*"
     setup
     ensure_config
     init_db
-    ;;
-  dashboard)
-    setup
-    ensure_config
-    init_db
-    trap cleanup INT TERM EXIT
-    start_dashboard
-    wait
-    ;;
-  agent)
-    setup
-    ensure_config
-    init_db
-    trap cleanup INT TERM EXIT
-    start_agent
-    wait
     ;;
   cli)
     shift
@@ -237,11 +163,33 @@ case "$command" in
     ensure_config
     cli "$@"
     ;;
+  dashboard)
+    shift || true
+    setup
+    ensure_config
+    log "starting dashboard from $CONFIG"
+    cli dashboard "$@"
+    ;;
+  agent)
+    shift || true
+    setup
+    ensure_config
+    : "${AI_ORCHESTRATOR_AGENT_TOKEN:?AI_ORCHESTRATOR_AGENT_TOKEN must be set for agent API}"
+    log "starting agent API from $CONFIG"
+    cli agent "$@"
+    ;;
+  serve)
+    shift || true
+    setup
+    ensure_config
+    log "starting MCP stdio server from $CONFIG"
+    cli serve "$@"
+    ;;
   test)
     setup
     "$VENV/bin/python" -m pytest -q
     ;;
   *)
-    die "unknown command '$command' (try start, setup, init, dashboard, agent, cli, test)"
+    die "unknown command '$command' (try init, setup, cli, dashboard, agent, serve, test)"
     ;;
 esac

@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Annotated, Any, AsyncIterator, Callable
 from urllib.parse import quote
 
-from fastapi import FastAPI, Form, HTTPException, Request
+from fastapi import FastAPI, Form, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
 
 from ..config import (
@@ -159,6 +159,8 @@ kbd {
   background: var(--surface-2); color: var(--ink-2);
 }
 main { max-width: 1220px; margin: 1.75rem auto 4rem; padding: 0 1.5rem; display: grid; gap: 1.25rem; }
+main > * { min-width: 0; }
+.panel, .card { min-width: 0; }
 h1 { font-family: var(--serif); font-size: 1.9rem; font-weight: 600; margin: 0; letter-spacing: -.01em; }
 h2 { font-family: var(--serif); font-size: 1.15rem; font-weight: 600; margin: 0 0 .75rem; }
 h3 {
@@ -337,12 +339,25 @@ footer {
   font-size: .68rem; letter-spacing: .05em; padding-bottom: 2rem; text-transform: uppercase;
 }
 @media (max-width: 640px) {
-  header { padding: .6rem .9rem; }
+  header { position: static; padding: .6rem .9rem; gap: .35rem; }
+  header .brand { min-height: 44px; align-items: center; }
+  header .brand .brand-mark { display: none; }
+  header nav { order: 3; width: 100%; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+  header nav::-webkit-scrollbar { display: none; }
+  header nav a { min-height: 44px; display: inline-flex; align-items: center; white-space: nowrap; }
+  .header-tools { margin-left: auto; }
+  .icon-button { min-height: 44px; }
+  .check { min-height: 44px; }
+  main p a, td a, .toolbar a, .stat .meta a, .row > a { display: inline-flex; align-items: center; min-height: 44px; padding: .4rem 0; margin: -.4rem 0; }
   main { padding: 0 .9rem; margin-top: 1.1rem; }
   h1 { font-size: 1.5rem; }
+  button, .button, .button.small { min-height: 44px; }
+  input[type="text"], input[type="number"], input[type="url"], input[type="search"], select { min-width: 0; width: 100%; }
+  .filter input { min-width: 0; }
   .stat { border-right: 0; border-bottom: 1px solid var(--line); }
   .stat:last-child { border-bottom: 0; }
   th, td { padding: .4rem .45rem; }
+  .table-wrap { max-width: 100%; }
 }
 @media (prefers-reduced-motion: reduce) {
   * { animation: none !important; transition: none !important; }
@@ -883,7 +898,7 @@ def _layout(title: str, body: str, *, active: str = "") -> str:
 
 
 def _page(title: str, body: str, *, active: str = "") -> HTMLResponse:
-    return HTMLResponse(_layout(title, body, active=active))
+    return HTMLResponse(_layout(title, body, active=active), headers={"Cache-Control": "no-store"})
 
 
 # -- service access ------------------------------------------------------------
@@ -2539,6 +2554,10 @@ def create_app(service: Any) -> FastAPI:
     @app.get("/healthz")
     def healthz() -> dict[str, bool]:
         return {"ok": True}
+
+    @app.get("/favicon.ico", include_in_schema=False)
+    def favicon() -> Response:
+        return Response(status_code=204)
 
     # -- settings / configuration ---------------------------------------------
 

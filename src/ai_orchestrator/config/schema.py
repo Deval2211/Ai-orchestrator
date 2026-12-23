@@ -33,7 +33,9 @@ KNOWN_RESOURCE_TYPES = {
 KNOWN_ADAPTERS = {
     "fake",
     "openai_compatible",
+    "openai",
     "cli_subprocess",
+    "cli",
     "browser",
 }
 
@@ -447,6 +449,9 @@ def resolve_secret(ref: str) -> str:
             raise SecretResolutionError(f"secret file {path} is empty")
         return value
     raise SecretResolutionError(f"unsupported secret reference scheme in {ref!r}")
+
+
+resolve_secret_ref = resolve_secret
 
 
 # -- writing configuration back to TOML ----------------------------------------

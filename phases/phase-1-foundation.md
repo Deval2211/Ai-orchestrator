@@ -1,6 +1,7 @@
 # Phase 1 — Foundation (skeleton, relocation, donors)
 
-**Status:** ~complete 2026-12-18 (skeleton + relocation + donor import done; entry-point rebuild pending)
+**Status:** ~complete 2026-12-22 (skeleton + relocation + donor import + Phase 0 vendoring + CLI
+entry/run.sh rebuilt; owner housekeeping items below remain)
 **Architecture:** [`../specs/standalone-architecture.md`](../specs/standalone-architecture.md)
 
 ## Goal
@@ -19,7 +20,8 @@ import donor material as read-only port reference. No behavior changes promised 
 - [x] Import donors into `donors/` (10 incl. Orca) + `donors/MANIFEST.md`; sanitize per Table B
       (litellm package, omniroute lib/open-sse, llmlingua, aioncore removed).
 - [x] Update `docs/research/FEATURE_DONOR_MAP.md` (+Orca §9) and mark v2 architecture superseded.
-- [ ] Rebuild CLI entry (`__main__.py`) + `run.sh` against the new layout.
+- [x] Rebuild CLI entry (`__main__.py`) + `run.sh` against the new layout (`init` / `health` on the
+      relocated config+store closure; server surfaces fail explicitly until Phase 4).
 - [ ] Decide git strategy for `donors/` (untracked, ~444M): commit vs keep local.
 - [ ] Pending owner approvals: cc-switch prune; delete `.donors-cache/orca/` (582M scratch).
 

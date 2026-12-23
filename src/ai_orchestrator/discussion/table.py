@@ -18,8 +18,8 @@ from ..config import OrchestratorConfig
 from ..store.db import Database
 from ..errors import NotFoundError, OrchestratorError
 from ..privacy.redact import bound_text, redact
-from .registry import Registry
-from .util import dumps, loads, new_id, utc_now
+from ..registry.accounts import Registry
+from ..util import dumps, loads, new_id, utc_now
 
 #: Persistence caps: prompts and responses are bounded before they are stored.
 MAX_PROMPT_BYTES = 8_000
