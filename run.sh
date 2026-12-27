@@ -5,6 +5,8 @@
 #   ./run.sh                 # same as init (setup + starter config + database)
 #   ./run.sh setup           # check uv/python and install into .venv only
 #   ./run.sh init            # set up, write a starter config if missing, init the database
+#   ./run.sh detect         # detect installed CLIs (JSON or table via -- --json)
+#   ./run.sh configure      # add API/CLI resources without storing secrets
 #   ./run.sh cli <args...>   # run the CLI, e.g. ./run.sh cli health
 #   ./run.sh test            # run the test suite in the venv
 #
@@ -163,6 +165,17 @@ case "$command" in
     ensure_config
     cli "$@"
     ;;
+  detect)
+    shift || true
+    setup
+    cli detect "$@"
+    ;;
+  configure)
+    shift || true
+    setup
+    ensure_config
+    cli setup "$@"
+    ;;
   dashboard)
     shift || true
     setup
@@ -190,6 +203,6 @@ case "$command" in
     "$VENV/bin/python" -m pytest -q
     ;;
   *)
-    die "unknown command '$command' (try init, setup, cli, dashboard, agent, serve, test)"
+    die "unknown command '$command' (try init, setup, detect, configure, cli, dashboard, agent, serve, test)"
     ;;
 esac

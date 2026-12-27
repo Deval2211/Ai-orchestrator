@@ -109,6 +109,19 @@ operator surface for the whole app:
 - **Run a task** on the home page: goal, domains, confidentiality, preferred
   instance and agent spec; plan-only or plan-and-run, with the plan page offering
   approval and execution actions.
+- **CLI detection & setup (no secrets stored)**: `./run.sh detect` (or `ai-orchestrator detect [--json]`)
+  detects known coding CLIs (`opencode`, `kiro`, `claude`, `codex`, `gemini`, `aider`, `pi`, `qwen`)
+  plus other AI/CLI executables on `PATH`; `./run.sh configure` (or `ai-orchestrator setup`)
+  guides adding OpenAI-compatible API or CLI resources. API keys are never written to
+  `config.toml` — config stores only `env:NAME` and setup prints the `export NAME=...` hint.
+  Non-interactive examples:
+  ```bash
+  ./run.sh configure -- --add-openai --non-interactive --resource-id groq-api \
+    --instance-id groq-api:default --base-url https://api.groq.com/openai/v1 \
+    --model llama-3.3-70b-versatile --secret-env GROQ_API_KEY
+  export GROQ_API_KEY='...'   # set in your shell only
+  ./run.sh cli init && ./run.sh cli health
+  ```
 - **Settings** (`/settings`): edit storage paths, attempt limits, failure policy,
   ranking source, feature flags, web/tunnel options, and every resource/account
   (type, adapter, domains, strength/cost tier, privacy, secret references, base
