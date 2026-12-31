@@ -47,12 +47,12 @@ def test_init_then_health_ok(tmp_path, capsys):
     assert main(["--config", str(path), "init"]) == 0
     assert (tmp_path / "db.sqlite").exists()
     assert (tmp_path / "artifacts").is_dir()
-    assert "schema v4" in capsys.readouterr().out
+    assert "schema v5" in capsys.readouterr().out
 
     assert main(["--config", str(path), "health"]) == 0
     out = capsys.readouterr().out
     assert "valid" in out
-    assert "schema v4" in out
+    assert "schema v5" in out
     assert "1 (1 instances)" in out
 
 
@@ -70,4 +70,4 @@ def test_module_entrypoint_runs(tmp_path):
         check=False,
     )
     assert result.returncode == 0, result.stderr
-    assert "schema v4" in result.stdout
+    assert "schema v5" in result.stdout

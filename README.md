@@ -106,9 +106,17 @@ the `fake` adapter when that file does not exist yet.
 `./run.sh` serves the dashboard at <http://127.0.0.1:8765/>. It is the no-code
 operator surface for the whole app:
 
-- **Run a task** on the home page: goal, domains, confidentiality, preferred
-  instance and agent spec; plan-only or plan-and-run, with the plan page offering
-  approval and execution actions.
+- **Flow canvas** on the home page (`/`): n8n/Paperclip-style drag-and-drop
+  node workspace for **Goal**, **API**, **CLI**, and **Browser** nodes. Drag from
+  the palette or click to add, move nodes, connect output→input ports, pan/zoom,
+  delete with `Delete`, and click **Configure** to open a popup that defines the
+  node's role (planner/executor/verifier/chair/custom), domains, confidentiality,
+  and type-specific settings. The popup saves validated resource/instance entries
+  to `config.toml` with secret **references only** (`env:NAME`, never raw keys).
+  Graph positions, edges and roles persist in SQLite (`canvas_workflows`, migration 0005).
+  **Run flow** submits the ordered chain (domains, confidentiality, preferred
+  instance) through the existing deterministic `plan_task`/`execute_task` service
+  and streams live SSE events into the canvas log.
 - **CLI detection & setup (no secrets stored)**: `./run.sh detect` (or `ai-orchestrator detect [--json]`)
   detects known coding CLIs (`opencode`, `kiro`, `claude`, `codex`, `gemini`, `aider`, `pi`, `qwen`)
   plus other AI/CLI executables on `PATH`; `./run.sh configure` (or `ai-orchestrator setup`)

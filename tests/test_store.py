@@ -10,9 +10,9 @@ from ai_orchestrator.store.db import Database
 def test_initialize_is_idempotent_and_applies_all_migrations(tmp_path):
     db = Database(tmp_path / "orchestrator.db")
     db.initialize()
-    assert db.schema_version() == 4
+    assert db.schema_version() == 5
     db.initialize()
-    assert db.schema_version() == 4
+    assert db.schema_version() == 5
     with db.reader() as conn:
         tables = {
             row["name"]

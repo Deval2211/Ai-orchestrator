@@ -34,7 +34,9 @@ from ..config import (
 )
 from ..errors import ConfigError, ConflictError, NotFoundError, OrchestratorError
 from ..privacy.redact import find_secret_patterns
+from ..store.canvas import load_canvas_graph, ordered_chain, save_canvas_graph
 from ..util import new_id
+from .canvas_ui import canvas_html
 
 __all__ = ["create_app", "run"]
 
@@ -1092,93 +1094,104 @@ def _task_form(service: Any) -> str:
 # -- pages ---------------------------------------------------------------------
 
 
-def _home_page(
-    service: Any, *, error: str = "", status_code: int = 200
-) -> HTMLResponse:
-    executions = _call(service.list_executions, 50)
-    resources = _call(service.list_resources)
-    discussions = _list_discussions(service, 50)
+def _canvas_instances(service: Any) -> list[dict[str, Any]]:
+    result: list[dict[str, Any]] = []
+    for resource in _call(service.list_resources):
+        if not resource.get("enabled", True):
+            continue
+        for instance in resource.get("instances") or []:
+            if instance.get("enabled", True) and instance.get("id"):
+                result.append(
+                    {
+                        "id": str(instance["id"]),
+                        "resource_id": str(resource.get("id") or ""),
+                        "type": str(resource.get("type") or ""),
+                        "adapter": str(resource.get("adapter") or ""),
+                        "endpoint": dict(instance.get("endpoint") or {}),
+                        "process": dict(instance.get("process") or {}),
+                    }
+                )
+    return result
 
-    instance_count = sum(len(resource.get("instances") or []) for resource in resources)
-    discussion_count = "—" if discussions is None else str(len(discussions))
 
-    cards = (
-        '<div class="stats">'
-        f'<div class="stat"><div class="label">Executions</div><div class="value">{len(executions)}</div>'
-        f'<div class="meta">{_link("/executions", "view all")}</div></div>'
-        f'<div class="stat"><div class="label">Discussions</div><div class="value">{discussion_count}</div>'
-        f'<div class="meta">{_link("/discussions", "view all")}</div></div>'
-        f'<div class="stat"><div class="label">Resources</div><div class="value">{len(resources)}</div>'
-        f'<div class="meta">{instance_count} instance(s) · {_link("/resources", "view all")}</div></div>'
-        "</div>"
-    )
-
-    if discussions is None:
-        discussion_block = (
-            '<p class="muted">Discussion API is not available in this build yet.</p>'
-        )
-    else:
-        discussion_rows = [
-            _row(
-                _link(
-                    f"/discussions/{quote(str(item.get('id')), safe='')}", item.get("id")
-                ),
-                _esc(item.get("topic")),
-                _esc(item.get("phase")),
-                _badge(item.get("status")),
-                _time(item.get("created_at")),
-            )
-            for item in discussions[:10]
-        ]
-        discussion_block = _table(
-            ["ID", "Topic", "Phase", "Status", "Created"], discussion_rows
-        )
-
-    fake_only = bool(resources) and all(
-        resource.get("adapter") == "fake" for resource in resources
-    )
-    offline_hint = (
-        '<p class="banner">You are running on the offline <code>fake</code> adapter. '
-        f'{_link("/settings", "Add a real provider in Settings")} '
-        "to connect an API, CLI, or local model server.</p>"
-        if fake_only
-        else ""
-    )
-
-    task_dialog = (
-        '<dialog id="run-task-dialog">'
-        '<div class="dialog-head"><h2>Run a task</h2>'
-        '<button class="secondary small" type="button" data-dialog-close>Close</button></div>'
-        f'<div class="dialog-body">{_task_form(service)}</div></dialog>'
-    )
-
+def _canvas_page(service: Any, *, error: str = "", status_code: int = 200) -> HTMLResponse:
+    graph = load_canvas_graph(service.config.db_path)
     body = (
-        f'<div class="row" style="justify-content: space-between"><h1>Dashboard</h1>'
-        '<div class="row"><button type="button" data-dialog-open="#run-task-dialog">Run a task</button>'
-        '<a class="small" href="/settings">Settings</a></div></div>'
-        + _error_banner(error)
-        + offline_hint
-        + task_dialog
-        + cards
-        + '<section class="panel"><div class="toolbar"><h2 style="margin:0">Recent executions</h2>'
-        '<div class="tools">'
-        + _filter_input("recent-executions-table", "Filter executions…")
-        + '<span class="muted small" data-live-status>live</span>'
-        '<button class="secondary small" type="button" data-live-pause>Pause</button>'
-        "</div></div>"
-        + _table(
-            ["ID", "State", "Plan", "Instance", "Created"],
-            _execution_rows(executions[:10]),
-            empty="No executions yet. Use Run a task to plan and execute one.",
-            table_id="recent-executions-table",
-            table_attrs=' data-live-executions="10"',
-        )
-        + "</section>"
-        '<section class="panel"><h2>Recent discussions</h2>'
-        + discussion_block
-        + "</section>"
+        (_error_banner(error) if error else "")
+        + canvas_html(graph, _canvas_instances(service), KNOWN_EVENT_TYPES)
     )
-    return HTMLResponse(_layout("Dashboard", body, active="/"), status_code=status_code)
+    return HTMLResponse(
+        _layout("Flow", body, active="/"), status_code=status_code
+    )
+
+
+def _canvas_chain_requirements(graph: dict[str, Any]) -> tuple[dict[str, Any], str | None]:
+    chain = [node for node in ordered_chain(graph) if node.get("enabled", True)]
+    domains: list[str] = []
+    confidentiality = "public"
+    preferred: str | None = None
+    for node in chain:
+        cfg = node.get("config") or {}
+        for domain in cfg.get("domains") or []:
+            if domain not in domains:
+                domains.append(str(domain))
+        if str(cfg.get("confidentiality") or "") == "confidential":
+            confidentiality = "confidential"
+        if node.get("instance_id") and preferred is None:
+            preferred = str(node["instance_id"])
+    requirements: dict[str, Any] = {}
+    if domains:
+        requirements["domains"] = domains
+    if confidentiality != "public":
+        requirements["confidentiality"] = confidentiality
+    if preferred:
+        requirements["preferred_instance"] = preferred
+    return requirements, preferred
+
+
+def _canvas_node_config(service: Any, payload: dict[str, Any]) -> dict[str, Any]:
+    node = payload.get("node")
+    form = payload.get("form")
+    if not isinstance(node, dict) or not isinstance(form, dict):
+        raise ConfigError("node and form objects are required")
+    node_type = str(node.get("type") or "")
+    if node_type not in {"goal", "api", "cli", "browser"}:
+        raise ConfigError(f"unsupported node type {node_type!r}")
+    graph = load_canvas_graph(service.config.db_path)
+    node_id = str(node.get("id") or "").strip()
+    existing = next((item for item in graph["nodes"] if item["id"] == node_id), None)
+    if existing is None:
+        # Node created in the browser; accept it through the same validator.
+        saved = save_canvas_graph(service.config.db_path, {**graph, "nodes": [*graph["nodes"], node]})
+        existing = next(item for item in saved["nodes"] if item["id"] == node_id)
+        graph = saved
+    instance_id = str(form.get("instance_id") or "").strip()
+    resource_id = str(form.get("resource_id") or "").strip()
+    if node_type != "goal" and not instance_id:
+        if not resource_id:
+            raise ConfigError("resource ID is required to configure a node")
+        cfg = service.config
+        existing_instance_id = str(form.get("instance_id") or "") or f"{resource_id}:default"
+        if cfg.instance(existing_instance_id) is not None:
+            raise ConflictError(f"provider instance {existing_instance_id!r} already exists")
+        form = {**form, "instance_id": existing_instance_id}
+        updated = _persist_config(service, _add_resource_from_form(cfg, form))
+        instance = updated.instance(existing_instance_id)
+        instance_id = existing_instance_id
+        resource_id = instance.resource_id if instance else resource_id
+    merged = {
+        **existing,
+        "label": str(node.get("label") or existing["label"])[:80],
+        "role": str(node.get("role") or existing["role"])[:40],
+        "enabled": bool(node.get("enabled", True)),
+        "instance_id": instance_id or None,
+        "resource_id": resource_id or None,
+        "config": node.get("config") if isinstance(node.get("config"), dict) else existing["config"],
+    }
+    graph["nodes"] = [merged if item["id"] == node_id else item for item in graph["nodes"]]
+    graph = save_canvas_graph(service.config.db_path, graph)
+    return {"graph": graph, "node": merged, "instances": _canvas_instances(service)}
+
 
 
 def _executions_page(service: Any) -> HTMLResponse:
@@ -2514,7 +2527,7 @@ def create_app(service: Any) -> FastAPI:
 
     @app.get("/", response_class=HTMLResponse)
     def home() -> HTMLResponse:
-        return _home_page(service)
+        return _canvas_page(service)
 
     @app.post("/tasks")
     async def task_create(request: Request) -> Any:
@@ -2550,6 +2563,61 @@ def create_app(service: Any) -> FastAPI:
             )
         except OrchestratorError as exc:
             return _home_page(service, error=str(exc), status_code=400)
+
+    # -- flow canvas ---------------------------------------------------------
+
+    @app.get("/api/canvas")
+    def canvas_get() -> dict[str, Any]:
+        return {
+            "graph": load_canvas_graph(service.config.db_path),
+            "instances": _canvas_instances(service),
+        }
+
+    @app.post("/api/canvas")
+    async def canvas_save(request: Request) -> dict[str, Any]:
+        try:
+            raw = await request.json()
+        except ValueError as exc:
+            raise _http_error(ConfigError(f"invalid canvas JSON: {exc}")) from exc
+        return {"ok": True, "graph": save_canvas_graph(service.config.db_path, raw)}
+
+    @app.post("/api/canvas/node-config")
+    async def canvas_node_config(request: Request) -> dict[str, Any]:
+        try:
+            raw = await request.json()
+        except ValueError as exc:
+            raise _http_error(ConfigError(f"invalid node config JSON: {exc}")) from exc
+        if not isinstance(raw, dict):
+            raise _http_error(ConfigError("node config payload must be an object"))
+        try:
+            return {"ok": True, **_canvas_node_config(service, raw)}
+        except OrchestratorError as exc:
+            raise _http_error(exc) from exc
+
+    @app.post("/canvas/run")
+    async def canvas_run(request: Request) -> dict[str, Any]:
+        try:
+            raw = await request.json()
+        except ValueError as exc:
+            raise _http_error(ConfigError(f"invalid run JSON: {exc}")) from exc
+        goal = str((raw or {}).get("goal") or "").strip()
+        if not goal:
+            raise _http_error(ConfigError("goal is required"))
+        try:
+            submitted = (raw or {}).get("graph")
+            graph = save_canvas_graph(service.config.db_path, submitted) if submitted is not None else load_canvas_graph(service.config.db_path)
+            requirements, preferred = _canvas_chain_requirements(graph)
+            plan = _call(service.plan_task, goal, requirements=requirements or None)
+            executed = _call(service.execute_task, plan["id"], idempotency_key=new_id("canvas"))
+            execution = executed.get("execution") or {}
+            return {
+                "ok": True,
+                "plan_id": plan["id"],
+                "execution_id": execution.get("id"),
+                "instance_id": execution.get("provider_instance_id") or preferred,
+            }
+        except OrchestratorError as exc:
+            raise _http_error(exc) from exc
 
     @app.get("/healthz")
     def healthz() -> dict[str, bool]:
